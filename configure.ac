@@ -101,7 +101,19 @@ AC_ARG_ENABLE([werror],
 AM_INIT_AUTOMAKE([-Wall -Werror foreign])
 AM_MAINTAINER_MODE
 
-AC_CONFIG_HEADERS([config.h])
+AC_CONFIG_HEADERS([src/config.h])
+
+dnl Reject VPATH builds when a stale in-tree src/config.h exists, since quoted
+dnl #include "config.h" searches srcdir/src/ before -I. (builddir/src/).
+AS_IF([test -f "$srcdir/src/config.h"], [
+  fping_pwd_p='pwd -P'
+  ($fping_pwd_p) >/dev/null 2>&1 || fping_pwd_p=pwd
+  fping_abs_srcdir=`cd "$srcdir" >/dev/null && $fping_pwd_p`
+  fping_abs_builddir=`$fping_pwd_p`
+  AS_IF([test "x$fping_abs_srcdir" != "x$fping_abs_builddir"], [
+    AC_MSG_ERROR([stale $srcdir/src/config.h found; remove it (or run 'make distclean' in $srcdir) before a VPATH build])
+  ])
+])
 
 dnl Checks for programs.
 

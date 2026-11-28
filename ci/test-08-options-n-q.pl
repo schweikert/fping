@@ -103,7 +103,7 @@ SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 3;
 }
-my $cmd = Test::Command->new(cmd => "fping -Q 1 -p 400 -c 4 127.0.0.1");
+my $cmd = Test::Command->new(cmd => "fping -Q 2 -p 800 -c 4 127.0.0.1");
 $cmd->exit_is_num(0);
 $cmd->stdout_is_eq("");
 $cmd->stderr_like(qr{\[\d+:\d+:\d+\]
@@ -117,7 +117,7 @@ SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 3;
 }
-my $cmd = Test::Command->new(cmd => "fping -Q0.5 -p 200 -c 4 127.0.0.1");
+my $cmd = Test::Command->new(cmd => "fping -Q1.5 -p 600 -c 4 127.0.0.1");
 $cmd->exit_is_num(0);
 $cmd->stdout_is_eq("");
 $cmd->stderr_like(qr{\[\d+:\d+:\d+\]
@@ -131,7 +131,7 @@ SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 3;
 }
-my $cmd = Test::Command->new(cmd => "fping -Q 1 -p 550 -c 5 127.0.0.1");
+my $cmd = Test::Command->new(cmd => "fping -Q 2 -p 1200 -c 5 127.0.0.1");
 $cmd->exit_is_num(0);
 $cmd->stdout_is_eq("");
 $cmd->stderr_like(qr{\[\d+:\d+:\d+\]
@@ -147,7 +147,7 @@ SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 3;
 }
-my $cmd = Test::Command->new(cmd => "fping -Q 0.5,not_a_keyword -p 300 -c 5 127.0.0.1");
+my $cmd = Test::Command->new(cmd => "fping -Q 1.5,not_a_keyword -p 900 -c 5 127.0.0.1");
 $cmd->exit_is_num(0);
 $cmd->stdout_is_eq("");
 $cmd->stderr_like(qr{\[\d+:\d+:\d+\]
@@ -163,7 +163,7 @@ SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 3;
 }
-my $cmd = Test::Command->new(cmd => "fping -Q 0.5,cumulative -p 300 -c 5 127.0.0.1");
+my $cmd = Test::Command->new(cmd => "fping -Q 1.5,cumulative -p 900 -c 5 127.0.0.1");
 $cmd->exit_is_num(0);
 $cmd->stdout_is_eq("");
 $cmd->stderr_like(qr{\[\d+:\d+:\d+\]
@@ -179,14 +179,14 @@ SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 3;
 }
-my $cmd = Test::Command->new(cmd => "fping -c4 -Q0.5 -p300 -o 8.8.8.7");
+my $cmd = Test::Command->new(cmd => "fping -c4 -Q1.5 -p900 -t900 -o 8.8.8.7");
 $cmd->exit_is_num(1);
 $cmd->stdout_is_eq("");
 $cmd->stderr_like(qr{\[\d+:\d+:\d+\]
-8\.8\.8\.7 : xmt/rcv/%loss = 1/0/100%, outage\(ms\) = 30\d
+8\.8\.8\.7 : xmt/rcv/%loss = 1/0/100%, outage\(ms\) = 90\d
 \[\d+:\d+:\d+\]
-8\.8\.8\.7 : xmt/rcv/%loss = 2/0/100%, outage\(ms\) = 60\d
-8\.8\.8\.7 : xmt/rcv/%loss = 4/0/100%, outage\(ms\) = 120\d
+8\.8\.8\.7 : xmt/rcv/%loss = 2/0/100%, outage\(ms\) = 180\d
+8\.8\.8\.7 : xmt/rcv/%loss = 4/0/100%, outage\(ms\) = 360\d
 });
 }
 
@@ -195,14 +195,14 @@ SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 3;
 }
-my $cmd = Test::Command->new(cmd => "fping -c4 -Q0.5,cumulative -p300 -o 8.8.8.7");
+my $cmd = Test::Command->new(cmd => "fping -c4 -Q1.5,cumulative -p900 -t900 -o 8.8.8.7");
 $cmd->exit_is_num(1);
 $cmd->stdout_is_eq("");
 $cmd->stderr_like(qr{\[\d+:\d+:\d+\]
-8\.8\.8\.7 : xmt/rcv/%loss = 1/0/100%, outage\(ms\) = 30\d
+8\.8\.8\.7 : xmt/rcv/%loss = 1/0/100%, outage\(ms\) = 90\d
 \[\d+:\d+:\d+\]
-8\.8\.8\.7 : xmt/rcv/%loss = 3/0/100%, outage\(ms\) = 90\d
-8\.8\.8\.7 : xmt/rcv/%loss = 4/0/100%, outage\(ms\) = 120\d
+8\.8\.8\.7 : xmt/rcv/%loss = 3/0/100%, outage\(ms\) = 270\d
+8\.8\.8\.7 : xmt/rcv/%loss = 4/0/100%, outage\(ms\) = 360\d
 });
 }
 

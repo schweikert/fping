@@ -236,9 +236,9 @@ $cmd->stdout_like(qr/^\{"summary":\s\{"host":\s"127\.0\.0\.1",\s"xmt":\s\d+,\s"r
 $cmd->stderr_is_eq("");
 }
 
-# fping -J -c 2 -Q 1 127.0.0.1 (time >= 1000000000 checks Unix epoch vs CLOCK_MONOTONIC uptime)
+# fping -J -c 2 -p 1500 -Q 1 127.0.0.1 (time >= 1000000000 checks Unix epoch vs CLOCK_MONOTONIC uptime)
 {
-my $cmd = Test::Command->new(cmd => "fping -J -c 2 -Q 1 127.0.0.1");
+my $cmd = Test::Command->new(cmd => "fping -J -c 2 -p 1500 -Q 1 127.0.0.1");
 $cmd->exit_is_num(0);
 $cmd->stdout_like(qr/^\{"intSum":\s\{"time":\s[1-9]\d{9,},"host":\s"127\.0\.0\.1",\s"xmt":\s\d+,\s"rcv":\s\d+,\s"loss":\s\d+,\s"rttMin":\s$RE_RTT,\s"rttAvg":\s$RE_RTT,\s"rttMax":\s$RE_RTT\}\}
 \{"summary":\s\{"host":\s"127\.0\.0\.1",\s"xmt":\s\d+,\s"rcv":\s\d+,\s"loss":\s\d+,\s"rttMin":\s$RE_RTT,\s"rttAvg":\s$RE_RTT,\s"rttMax":\s$RE_RTT\}\}\n$/);
@@ -307,15 +307,15 @@ $cmd->stdout_like(qr/^\{"timeout":\s\{"timestamp":\s"$RE_TS_EPOCH",\s"host":\s"1
 $cmd->stderr_is_eq("");
 }
 
-# fping -J --seqmap-timeout 0 -c 2 -t 50 -Q 0.8 -p 1000 -o 127.0.0.1
+# fping -J --seqmap-timeout 0 -c 2 -t 50 -Q 1 -p 1500 -o 127.0.0.1
 SKIP: {
 if($^O eq 'darwin') {
     skip 'On macOS, -Q tests are unreliable', 4;
 }
-my $cmd = Test::Command->new(cmd => "fping -J --seqmap-timeout 0 -c 2 -t 50 -Q 0.8 -p 1000 -o 127.0.0.1");
+my $cmd = Test::Command->new(cmd => "fping -J --seqmap-timeout 0 -c 2 -t 50 -Q 1 -p 1500 -o 127.0.0.1");
 $cmd->exit_is_num(1);
-$cmd->stdout_like(qr/^(?:\{"intSum":\s\{[^\n]+\}\}\n)*\{"intSum":\s\{"time":\s[1-9]\d{9,},"host":\s"127\.0\.0\.1",\s"xmt":\s1,\s"rcv":\s0,\s"loss":\s100,\s"outage\(ms\)":\s1000\}\}
-(?:\{"intSum":\s\{[^\n]+\}\}\n)*\{"summary":\s\{"host":\s"127\.0\.0\.1",\s"xmt":\s2,\s"rcv":\s0,\s"loss":\s100,\s"outage\(ms\)":\s2000\}\}\n?$/);
+$cmd->stdout_like(qr/^(?:\{"intSum":\s\{[^\n]+\}\}\n)*\{"intSum":\s\{"time":\s[1-9]\d{9,},"host":\s"127\.0\.0\.1",\s"xmt":\s1,\s"rcv":\s0,\s"loss":\s100,\s"outage\(ms\)":\s1500\}\}
+(?:\{"intSum":\s\{[^\n]+\}\}\n)*\{"summary":\s\{"host":\s"127\.0\.0\.1",\s"xmt":\s2,\s"rcv":\s0,\s"loss":\s100,\s"outage\(ms\)":\s3000\}\}\n?$/);
 $cmd->stderr_is_eq("");
 jsonl_ok($cmd);
 }

@@ -35,35 +35,29 @@ static uint32_t ms_since_midnight_utc(int64_t time_val)
 
 *************************************************************
 
-  render nanosecond int64_t value into milliseconds string with three digits of
-  precision.
+  render nanosecond int64_t value into milliseconds string:
+  - < 1 ms: 3 decimal places (1 us resolution)
+  - 1 ms .. < 1'000'000 ms: 2 decimal places (10 us resolution)
+  - >= 1'000'000 ms: scientific notation (%.3e)
 
 ************************************************************/
 
 const char *sprint_tm(int64_t ns)
 {
-    static char buf[10];
+    static char buf[16];
     double t = (double)ns / 1e6;
 
-    if (t < 0.0) {
+    if (ns < 0) {
         /* negative (unexpected) */
         snprintf(buf, sizeof(buf), "%.2g", t); /* LCOV_EXCL_LINE */
     }
-    else if (t < 1.0) {
-        /* <= 0.99 ms */
+    else if (ns < 999500) {
+        /* rounds to 0.000 .. 0.999 ms (avoids "1.000") */
         snprintf(buf, sizeof(buf), "%.3f", t);
     }
-    else if (t < 10.0) {
-        /* 1.00 - 9.99 ms */
+    else if (ns < 999999995000LL) {
+        /* rounds to 1.00 .. 999999.99 ms (avoids "1000000.00") */
         snprintf(buf, sizeof(buf), "%.2f", t);
-    }
-    else if (t < 100.0) {
-        /* 10.0 - 99.9 ms */
-        snprintf(buf, sizeof(buf), "%.1f", t);
-    }
-    else if (t < 1000000.0) {
-        /* 100 - 1'000'000 ms */
-        snprintf(buf, sizeof(buf), "%.0f", t);
     }
     else {
         snprintf(buf, sizeof(buf), "%.3e", t);

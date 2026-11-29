@@ -1477,9 +1477,19 @@ int fping_main(int argc, char **argv)
         }
     }
 
-    init_ping_buffer_ipv4(opt.ping_data_size);
 #ifdef IPV6
-    init_ping_buffer_ipv6(opt.ping_data_size);
+    /* Close any address-family socket that has no targets so main_loop() does
+     * not poll or probe an unused socket on every receive drain. */
+    close_unused_sockets(table, num_hosts, &socket4, &socket6);
+
+    if (socket4 >= 0) {
+        init_ping_buffer_ipv4(opt.ping_data_size);
+    }
+    if (socket6 >= 0) {
+        init_ping_buffer_ipv6(opt.ping_data_size);
+    }
+#else
+    init_ping_buffer_ipv4(opt.ping_data_size);
 #endif
 
 #ifdef USE_SIGACTION
@@ -3324,6 +3334,33 @@ struct event *host_get_timeout_event(HOST_ENTRY *h, int index)
     }
     return event;
 }
+
+#ifdef IPV6
+void close_unused_sockets(HOST_ENTRY **hosts, int host_count, int *sock4, int *sock6)
+{
+    int close_ipv4 = (sock4 && *sock4 >= 0);
+    int close_ipv6 = (sock6 && *sock6 >= 0);
+    int i;
+
+    for (i = 0; i < host_count && (close_ipv4 || close_ipv6); i++) {
+        if (hosts[i]->saddr.ss_family == AF_INET) {
+            close_ipv4 = 0;
+        }
+        else if (hosts[i]->saddr.ss_family == AF_INET6) {
+            close_ipv6 = 0;
+        }
+    }
+
+    if (close_ipv4) {
+        close(*sock4);
+        *sock4 = -1;
+    }
+    if (close_ipv6) {
+        close(*sock6);
+        *sock6 = -1;
+    }
+}
+#endif
 
 /************************************************************
 

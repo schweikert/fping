@@ -148,6 +148,9 @@ int addr_cmp(struct sockaddr *a, struct sockaddr *b);
 void host_add_ping_event(HOST_ENTRY *h, int index, int64_t ev_time);
 void host_add_timeout_event(HOST_ENTRY *h, int index, int64_t ev_time);
 struct event *host_get_timeout_event(HOST_ENTRY *h, int index);
+#ifdef IPV6
+void close_unused_sockets(HOST_ENTRY **hosts, int host_count, int *sock4, int *sock6);
+#endif
 void stats_add(HOST_ENTRY *h, int index, int success, int64_t latency);
 void update_current_time(void);
 int64_t get_wallclock_ns(int64_t timestamp_ns);

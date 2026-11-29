@@ -2,6 +2,7 @@
 #include "output.h"
 #include "greatest.h"
 
+#include <stdint.h>
 #include <stdio.h>
 
 static int capture_json_string(const char *input, char *buf, size_t buf_size)
@@ -37,12 +38,21 @@ static int capture_json_string(const char *input, char *buf, size_t buf_size)
 }
 
 TEST sprint_tm_returns_correct_value(void) {
+    ASSERT_STR_EQ("-9.2e+12", sprint_tm(INT64_MIN));
     ASSERT_STR_EQ("-0.23", sprint_tm(-230900));
+    ASSERT_STR_EQ("0.000", sprint_tm(0));
     ASSERT_STR_EQ("0.231", sprint_tm(230900));
+    ASSERT_STR_EQ("0.999", sprint_tm(999499));
+    ASSERT_STR_EQ("1.00", sprint_tm(999500));
+    ASSERT_STR_EQ("1.00", sprint_tm(1000000));
     ASSERT_STR_EQ("2.31", sprint_tm(2309000));
-    ASSERT_STR_EQ("23.1", sprint_tm(23090000));
-    ASSERT_STR_EQ("231", sprint_tm(230900000));
-    ASSERT_STR_EQ("2309", sprint_tm(2309000000));
+    ASSERT_STR_EQ("23.09", sprint_tm(23090000));
+    ASSERT_STR_EQ("230.90", sprint_tm(230900000));
+    ASSERT_STR_EQ("2309.00", sprint_tm(2309000000LL));
+    ASSERT_STR_EQ("999999.99", sprint_tm(999999994999LL));
+    ASSERT_STR_EQ("1.000e+06", sprint_tm(999999995000LL));
+    ASSERT_STR_EQ("1.000e+06", sprint_tm(1000000000000LL));
+    ASSERT_STR_EQ("9.223e+12", sprint_tm(INT64_MAX));
     PASS();
 }
 

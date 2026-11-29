@@ -1,3 +1,10 @@
+Next
+====
+
+## Bugfixes and other changes
+
+- Format RTTs >= 1 ms with two decimal places (0.01 ms resolution)
+
 fping 5.6 (2026-12-08)
 ======================
 

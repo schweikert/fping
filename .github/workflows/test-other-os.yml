@@ -20,7 +20,7 @@ jobs:
         run: sudo sysctl net.ipv4.ping_group_range='0 2147483647'
 
       - name: Test on FreeBSD
-        uses: vmactions/freebsd-vm@v1.5.9
+        uses: vmactions/freebsd-vm@v1.6.0
         with:
           usesh: true
           run: |

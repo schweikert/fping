@@ -34,6 +34,32 @@ typedef struct ip_header_result {
     char reply_dst_addr[INET6_ADDRSTRLEN];
 } IP_HEADER_RESULT;
 
+typedef enum icmp_decode_status {
+    ICMP_DECODE_VALID_REPLY = 0,  /* Echo Reply or Timestamp Reply */
+    ICMP_DECODE_VALID_ERROR,      /* recognized ICMP / ICMPv6 error quoting our request type */
+    ICMP_DECODE_INVALID,          /* malformed, unrelated, or non-matching packet */
+    ICMP_DECODE_TOO_SHORT,        /* packet shorter than ICMP / ICMPv6 header */
+    ICMP_DECODE_TOO_SHORT_TSTAMP  /* IPv4 Timestamp Reply ICMP message shorter than 20B */
+} ICMP_DECODE_STATUS;
+
+#define ICMP_DECODE_STRIPPED_IP_HDR (1u << 0) /* kernel stripped outer IPv4 header (DGRAM) */
+#define ICMP_DECODE_TIMESTAMP       (1u << 1) /* expect ICMP Timestamp Reply/Request */
+
+typedef struct icmp_decode_result {
+    uint16_t id;                  /* network byte order (matches ident4 / ident6) */
+    uint16_t seq;                 /* host byte order (matches seqmap) */
+    uint8_t icmp_type;            /* outer ICMP / ICMPv6 type */
+    uint8_t icmp_code;            /* outer ICMP / ICMPv6 code */
+    uint8_t ip_hlen;              /* outer IPv4 header length in bytes (0 if stripped or IPv6) */
+    uint8_t ip_tos;               /* outer IPv4 ip_tos (ICMP_DECODE_VALID_REPLY only, iff ip_hlen > 0) */
+    uint8_t ip_ttl;               /* outer IPv4 ip_ttl (ICMP_DECODE_VALID_REPLY only, iff ip_hlen > 0) */
+    uint8_t has_tstamp;           /* 1 iff otime_ms/rtime_ms/ttime_ms are populated */
+    struct in_addr ipv4_dst;      /* outer IPv4 ip_dst (ICMP_DECODE_VALID_REPLY only, iff ip_hlen > 0) */
+    uint32_t otime_ms;            /* ICMP Timestamp originate time, host byte order */
+    uint32_t rtime_ms;            /* ICMP Timestamp receive time, host byte order */
+    uint32_t ttime_ms;            /* ICMP Timestamp transmit time, host byte order */
+} ICMP_DECODE_RESULT;
+
 typedef struct host_entry {
     int i; /* index into array */
     char *name; /* name as given by user */
@@ -121,6 +147,19 @@ extern int64_t max_reply, min_reply, total_replies, sum_replies;
 /* fping.c */
 int fping_main(int argc, char **argv);
 int calc_loop_event_storage_count(int64_t timeout, int64_t perhost_interval, int64_t interval);
+ICMP_DECODE_STATUS decode_icmp_ipv4(
+    const void *reply_buf,
+    size_t reply_buf_len,
+    unsigned int flags,
+    ICMP_DECODE_RESULT *res);
+const char *icmp_error_desc_ipv4(uint8_t icmp_type, uint8_t icmp_code);
+#ifdef IPV6
+ICMP_DECODE_STATUS decode_icmp_ipv6(
+    const void *reply_buf,
+    size_t reply_buf_len,
+    ICMP_DECODE_RESULT *res);
+void format_icmp_error_ipv6(uint8_t icmp_type, uint8_t icmp_code, char *buf, size_t buflen);
+#endif
 void add_name(char *name);
 void add_addr(char *name, char *host, struct sockaddr *ipaddr, socklen_t ipaddr_len);
 int send_ping(HOST_ENTRY *h, int index);

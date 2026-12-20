@@ -188,7 +188,6 @@ extern int h_errno;
 #endif /* DEBUG || _DEBUG */
 
 /* Long names for ICMP packet types */
-#define ICMP_TYPE_STR_MAX 18
 char *icmp_type_str[19] = {
     "ICMP Echo Reply", /* 0 */
     "",
@@ -2521,278 +2520,398 @@ static inline int ipv4_header_len(const struct ip *ip)
 #endif
 }
 
-static int decode_icmp_ipv4(
-    struct sockaddr *response_addr,
-    char *reply_buf,
-    size_t reply_buf_len,
-    unsigned short *id,
-    unsigned short *seq,
-    IP_HEADER_RESULT *ip_header_res)
+/*
+ * Return a static description string for a handled IPv4 ICMP error type/code.
+ *
+ * Inputs:
+ *   icmp_type - Outer IPv4 ICMP type.
+ *   icmp_code - Outer IPv4 ICMP code.
+ * Returns:
+ *   Static description string for the 5 handled RFC 792 error types
+ *   (ICMP_UNREACH, ICMP_SOURCEQUENCH, ICMP_REDIRECT, ICMP_TIMXCEED,
+ *   ICMP_PARAMPROB), or NULL for any other type.
+ * Side effects:
+ *   None (pure lookup).
+ */
+const char *icmp_error_desc_ipv4(uint8_t icmp_type, uint8_t icmp_code)
 {
-    struct icmp *icp;
+    switch (icmp_type) {
+    case ICMP_UNREACH:
+        if (icmp_code > ICMP_UNREACH_MAXTYPE) {
+            return "ICMP Unreachable (Invalid Code)";
+        }
+        return icmp_unreach_str[icmp_code];
+
+    case ICMP_SOURCEQUENCH:
+    case ICMP_REDIRECT:
+    case ICMP_TIMXCEED:
+    case ICMP_PARAMPROB:
+        return icmp_type_str[icmp_type];
+
+    default:
+        return NULL;
+    }
+}
+
+/*
+ * Decode a raw IPv4 ICMP packet into *res.
+ *
+ * Inputs:
+ *   reply_buf     - Received packet bytes (need not be struct-aligned).
+ *   reply_buf_len - Length of reply_buf in bytes.
+ *   flags         - Bitmask of ICMP_DECODE_STRIPPED_IP_HDR and/or
+ *                   ICMP_DECODE_TIMESTAMP.
+ * Outputs:
+ *   res           - Non-NULL; zero-initialized on entry. On
+ *                   ICMP_DECODE_VALID_REPLY, populates id (net order),
+ *                   seq (host order), icmp_type, icmp_code, ip_hlen,
+ *                   has_tstamp, plus ip_tos/ip_ttl/ipv4_dst (if ip_hlen > 0)
+ *                   and otime_ms/rtime_ms/ttime_ms (if has_tstamp).
+ *                   On ICMP_DECODE_VALID_ERROR, populates quoted id/seq,
+ *                   outer icmp_type/icmp_code, and ip_hlen.
+ * Returns:
+ *   ICMP_DECODE_STATUS (see fping.h). When not stripped, truncated (< 20B) or
+ *   invalid (ip_hl < 5) outer IPv4 header returns ICMP_DECODE_INVALID;
+ *   short ICMP/Timestamp returns ICMP_DECODE_TOO_SHORT / ICMP_DECODE_TOO_SHORT_TSTAMP.
+ * Side effects:
+ *   None (pure function; does not read or modify global state or perform I/O).
+ */
+ICMP_DECODE_STATUS decode_icmp_ipv4(
+    const void *reply_buf,
+    size_t reply_buf_len,
+    unsigned int flags,
+    ICMP_DECODE_RESULT *res)
+{
+    const unsigned char *bytes = (const unsigned char *)reply_buf;
+    int stripped = (flags & ICMP_DECODE_STRIPPED_IP_HDR) != 0;
+    int is_tstamp = (flags & ICMP_DECODE_TIMESTAMP) != 0;
+    uint8_t expected_reply = is_tstamp ? ICMP_TSTAMPREPLY : ICMP_ECHOREPLY;
+    uint8_t expected_req = is_tstamp ? ICMP_TSTAMP : ICMP_ECHO;
+    struct ip ip;
+    struct icmp icp;
     int hlen = 0;
-    struct ip *ip = NULL;
 
-    if (!socket4_strips_ip_header) {
+    memset(res, 0, sizeof(*res));
+
+    if (!stripped) {
         if (reply_buf_len < sizeof(struct ip)) {
-            return -1;
+            return ICMP_DECODE_INVALID;
         }
-        ip = (struct ip *)reply_buf;
-        ip_header_res->tos = ip->ip_tos;
-        ip_header_res->ttl = ip->ip_ttl;
-
-        hlen = ipv4_header_len(ip);
+        memcpy(&ip, bytes, sizeof(ip));
+        hlen = ipv4_header_len(&ip);
         if (hlen < (int)sizeof(struct ip)) {
-            return -1;
+            return ICMP_DECODE_INVALID;
         }
     }
 
-    if (reply_buf_len < hlen + ICMP_MINLEN) {
-        /* too short */
-        if (opt.verbose_on) {
-            char buf[64];
-            format_numeric_addr(response_addr, buf, sizeof(buf));
-            printf("received packet too short for ICMP (%d bytes from %s)\n", (int)reply_buf_len, buf);
-        }
-        return -1;
+    if (reply_buf_len < (size_t)hlen + ICMP_MINLEN) {
+        return ICMP_DECODE_TOO_SHORT;
     }
 
-    icp = (struct icmp *)(reply_buf + hlen);
+    memcpy(&icp, bytes + hlen, ICMP_MINLEN);
 
-    if ((opt.icmp_request_typ == 0 && icp->icmp_type != ICMP_ECHOREPLY) ||
-        (opt.icmp_request_typ == 13 && icp->icmp_type != ICMP_TSTAMPREPLY)) {
-        /* Handle other ICMP packets */
-        struct ip *sent_ip;
+    if (icp.icmp_type != expected_reply) {
+        struct ip sent_ip;
+        struct icmp sent_icmp;
         int sent_hlen;
-        struct icmp *sent_icmp;
-        SEQMAP_VALUE *seqmap_value;
-        char addr_ascii[64];
-        HOST_ENTRY *h;
+
+        if (icmp_error_desc_ipv4(icp.icmp_type, icp.icmp_code) == NULL) {
+            return ICMP_DECODE_INVALID;
+        }
 
         /* reply icmp packet (hlen + ICMP_MINLEN) followed by "sent packet" (ip + icmp headers) */
-        if (reply_buf_len < hlen + ICMP_MINLEN + sizeof(struct ip) + ICMP_MINLEN) {
-            /* discard ICMP message if we can't tell that it was caused by us (i.e. if the "sent packet" is not included). */
-            return -1;
+        if (reply_buf_len < (size_t)hlen + ICMP_MINLEN + sizeof(struct ip) + ICMP_MINLEN) {
+            return ICMP_DECODE_INVALID;
         }
 
-        sent_ip = (struct ip *)(reply_buf + hlen + ICMP_MINLEN);
-        sent_hlen = ipv4_header_len(sent_ip);
-        if (sent_ip->ip_p != IPPROTO_ICMP || sent_hlen < (int)sizeof(struct ip) ||
-            reply_buf_len < hlen + ICMP_MINLEN + sent_hlen + ICMP_MINLEN) {
-            return -1;
+        memcpy(&sent_ip, bytes + hlen + ICMP_MINLEN, sizeof(sent_ip));
+        sent_hlen = ipv4_header_len(&sent_ip);
+        if (sent_ip.ip_p != IPPROTO_ICMP || sent_hlen < (int)sizeof(struct ip) ||
+            reply_buf_len < (size_t)hlen + ICMP_MINLEN + (size_t)sent_hlen + ICMP_MINLEN) {
+            return ICMP_DECODE_INVALID;
         }
 
-        sent_icmp = (struct icmp *)(reply_buf + hlen + ICMP_MINLEN + sent_hlen);
-
-        if ((opt.icmp_request_typ == 0 && sent_icmp->icmp_type != ICMP_ECHO) ||
-            (opt.icmp_request_typ == 13 && sent_icmp->icmp_type != ICMP_TSTAMP) ||
-            sent_icmp->icmp_id != ident4) {
-            /* not caused by us */
-            return -1;
+        memcpy(&sent_icmp, bytes + hlen + ICMP_MINLEN + sent_hlen, ICMP_MINLEN);
+        if (sent_icmp.icmp_type != expected_req) {
+            return ICMP_DECODE_INVALID;
         }
 
-        seqmap_value = seqmap_fetch(ntohs(sent_icmp->icmp_seq), current_time_ns);
-        if (seqmap_value == NULL) {
-            return -1;
-        }
-
-        format_numeric_addr(response_addr, addr_ascii, sizeof(addr_ascii));
-
-        switch (icp->icmp_type) {
-        case ICMP_UNREACH:
-            h = table[seqmap_value->host_nr];
-            if (icp->icmp_code > ICMP_UNREACH_MAXTYPE) {
-                print_warning("ICMP Unreachable (Invalid Code) from %s for ICMP Echo sent to %s",
-                    addr_ascii, h->host);
-            }
-            else {
-                print_warning("%s from %s for ICMP Echo sent to %s",
-                    icmp_unreach_str[icp->icmp_code], addr_ascii, h->host);
-            }
-
-            print_warning("\n");
-            num_othericmprcvd++;
-            break;
-
-        case ICMP_SOURCEQUENCH:
-        case ICMP_REDIRECT:
-        case ICMP_TIMXCEED:
-        case ICMP_PARAMPROB:
-            h = table[seqmap_value->host_nr];
-            if (icp->icmp_type <= ICMP_TYPE_STR_MAX) {
-                print_warning("%s from %s for ICMP Echo sent to %s",
-                    icmp_type_str[icp->icmp_type], addr_ascii, h->host);
-            }
-            else {
-                /* LCOV_EXCL_START */
-                print_warning("ICMP %d from %s for ICMP Echo sent to %s",
-                    icp->icmp_type, addr_ascii, h->host);
-                /* LCOV_EXCL_STOP */
-            }
-            print_warning("\n");
-            num_othericmprcvd++;
-            break;
-        }
-
-        return -1;
+        res->id = sent_icmp.icmp_id;
+        res->seq = ntohs(sent_icmp.icmp_seq);
+        res->icmp_type = icp.icmp_type;
+        res->icmp_code = icp.icmp_code;
+        res->ip_hlen = (uint8_t)hlen;
+        return ICMP_DECODE_VALID_ERROR;
     }
 
-    *id = icp->icmp_id;
-    *seq = ntohs(icp->icmp_seq);
-    if(icp->icmp_type == ICMP_TSTAMPREPLY) {
+    if (icp.icmp_type == ICMP_TSTAMPREPLY) {
+        uint32_t ts[3];
 
-        /* Check that reply_buf_len is sufficiently big to contain the timestamps */
-        if (reply_buf_len < hlen + ICMP_MINLEN + ICMP_TIMESTAMP_DATA_SIZE) {
-            if (opt.verbose_on) {
-                char buf[64];
-                format_numeric_addr(response_addr, buf, sizeof(buf));
-                printf("received packet too short for ICMP Timestamp Reply (%d bytes from %s)\n", (int)reply_buf_len, buf);
-            }
-            return -1;
+        if (reply_buf_len < (size_t)hlen + ICMP_MINLEN + ICMP_TIMESTAMP_DATA_SIZE) {
+            return ICMP_DECODE_TOO_SHORT_TSTAMP;
         }
-
-        ip_header_res->otime_ms = ntohl(icp->icmp_dun.id_ts.its_otime);
-        ip_header_res->rtime_ms = ntohl(icp->icmp_dun.id_ts.its_rtime);
-        ip_header_res->ttime_ms = ntohl(icp->icmp_dun.id_ts.its_ttime);
+        memcpy(ts, bytes + hlen + ICMP_MINLEN, sizeof(ts));
+        res->otime_ms = ntohl(ts[0]);
+        res->rtime_ms = ntohl(ts[1]);
+        res->ttime_ms = ntohl(ts[2]);
+        res->has_tstamp = 1;
     }
 
-    if (opt.print_reply_dst_on) {
-        if (ip == NULL || inet_ntop(AF_INET, &ip->ip_dst, ip_header_res->reply_dst_addr, sizeof(ip_header_res->reply_dst_addr)) == NULL) {
-            strncpy(ip_header_res->reply_dst_addr, "unknown", sizeof(ip_header_res->reply_dst_addr) - 1);
-            ip_header_res->reply_dst_addr[sizeof(ip_header_res->reply_dst_addr) - 1] = '\0';
-        }
+    res->id = icp.icmp_id;
+    res->seq = ntohs(icp.icmp_seq);
+    res->icmp_type = icp.icmp_type;
+    res->icmp_code = icp.icmp_code;
+    res->ip_hlen = (uint8_t)hlen;
+    if (!stripped) {
+        res->ip_tos = ip.ip_tos;
+        res->ip_ttl = ip.ip_ttl;
+        res->ipv4_dst = ip.ip_dst;
     }
 
-    return hlen;
+    return ICMP_DECODE_VALID_REPLY;
 }
 
 #ifdef IPV6
-static int decode_icmp_ipv6(
-    struct sockaddr *response_addr,
-    char *reply_buf,
-    size_t reply_buf_len,
-    unsigned short *id,
-    unsigned short *seq,
-    IP_HEADER_RESULT *ip_header_res,
-    struct in6_addr *local_addr)
+/*
+ * Format a human-readable description for an ICMPv6 error type/code into buf.
+ *
+ * Inputs:
+ *   icmp_type - Outer ICMPv6 type.
+ *   icmp_code - Outer ICMPv6 code.
+ *   buflen    - Capacity of buf in bytes.
+ * Outputs:
+ *   buf       - Receives NUL-terminated description when buflen > 0 (truncated
+ *               if buflen is smaller than the formatted string).
+ * Side effects:
+ *   None (pure formatting into caller buffer).
+ */
+void format_icmp_error_ipv6(uint8_t icmp_type, uint8_t icmp_code, char *buf, size_t buflen)
 {
-    struct icmp6_hdr *icp;
+    switch (icmp_type) {
+    case ICMP6_DST_UNREACH:
+        if (icmp_code > ICMP6_UNREACH_MAXCODE) {
+            snprintf(buf, buflen, "ICMPv6 Destination Unreachable (Code %u)", (unsigned int)icmp_code);
+        }
+        else {
+            snprintf(buf, buflen, "ICMPv6 Destination Unreachable (%s)", icmp6_unreach_str[icmp_code]);
+        }
+        break;
+
+    case ICMP6_PACKET_TOO_BIG:
+        snprintf(buf, buflen, "ICMPv6 Packet Too Big");
+        break;
+
+    case ICMP6_TIME_EXCEEDED:
+        if (icmp_code > ICMP6_TIME_EXCEEDED_MAXCODE) {
+            snprintf(buf, buflen, "ICMPv6 Time Exceeded (Code %u)", (unsigned int)icmp_code);
+        }
+        else {
+            snprintf(buf, buflen, "ICMPv6 Time Exceeded (%s)", icmp6_time_exceeded_str[icmp_code]);
+        }
+        break;
+
+    case ICMP6_PARAM_PROB:
+        if (icmp_code > ICMP6_PARAM_PROB_MAXCODE) {
+            snprintf(buf, buflen, "ICMPv6 Parameter Problem (Code %u)", (unsigned int)icmp_code);
+        }
+        else {
+            snprintf(buf, buflen, "ICMPv6 Parameter Problem (%s)", icmp6_param_prob_str[icmp_code]);
+        }
+        break;
+
+    default:
+        snprintf(buf, buflen, "ICMPv6 Type %u Code %u", (unsigned int)icmp_type, (unsigned int)icmp_code);
+        break;
+    }
+}
+
+/*
+ * Decode a raw ICMPv6 packet (outer IPv6 header already stripped by kernel).
+ *
+ * Inputs:
+ *   reply_buf     - Received ICMPv6 bytes (need not be struct-aligned).
+ *   reply_buf_len - Length of reply_buf in bytes.
+ * Outputs:
+ *   res           - Non-NULL; zero-initialized on entry. On
+ *                   ICMP_DECODE_VALID_REPLY, populates id (net order),
+ *                   seq (host order), icmp_type, and icmp_code.
+ *                   On ICMP_DECODE_VALID_ERROR, populates quoted id/seq and
+ *                   outer icmp_type/icmp_code.
+ * Returns:
+ *   ICMP_DECODE_STATUS (see fping.h). Any non-Echo-Reply ICMPv6 packet
+ *   quoting an ICMP6_ECHO_REQUEST returns ICMP_DECODE_VALID_ERROR.
+ * Side effects:
+ *   Does not modify global state; under DEBUG builds with dbg_opt.trace_on,
+ *   may log a trace line via dbg_printf() when quoted ip6_nxt != IPPROTO_ICMPV6.
+ */
+ICMP_DECODE_STATUS decode_icmp_ipv6(
+    const void *reply_buf,
+    size_t reply_buf_len,
+    ICMP_DECODE_RESULT *res)
+{
+    const unsigned char *bytes = (const unsigned char *)reply_buf;
+    struct icmp6_hdr icp;
+
+    memset(res, 0, sizeof(*res));
 
     if (reply_buf_len < sizeof(struct icmp6_hdr)) {
-        if (opt.verbose_on) {
-            char buf[64];
-            format_numeric_addr(response_addr, buf, sizeof(buf));
-            printf("received packet too short for ICMPv6 (%d bytes from %s)\n", (int)reply_buf_len, buf);
-        }
-        return 0; /* too short */
+        return ICMP_DECODE_TOO_SHORT;
     }
 
-    icp = (struct icmp6_hdr *)reply_buf;
+    memcpy(&icp, bytes, sizeof(icp));
 
-    if (icp->icmp6_type != ICMP6_ECHO_REPLY) {
-        /* Handle other ICMPv6 packets */
-        struct ip6_hdr *sent_ipv6;
-        struct icmp6_hdr *sent_icmp;
-        SEQMAP_VALUE *seqmap_value;
-        char addr_ascii[64];
-        HOST_ENTRY *h;
+    if (icp.icmp6_type != ICMP6_ECHO_REPLY) {
+        struct ip6_hdr sent_ipv6;
+        struct icmp6_hdr sent_icmp;
 
         /* reply icmp packet (ICMPv6 header) followed by "sent packet" (IPv6 + ICMPv6 header) */
-        if (reply_buf_len < ICMP_MINLEN + sizeof(struct ip6_hdr) + sizeof(struct icmp6_hdr)) {
-            /* discard ICMPv6 message if we can't tell that it was caused by us (i.e. if the "sent packet" is not included). */
-            return 0;
+        if (reply_buf_len < sizeof(struct icmp6_hdr) + sizeof(struct ip6_hdr) + sizeof(struct icmp6_hdr)) {
+            return ICMP_DECODE_INVALID;
         }
 
-        sent_ipv6 = (struct ip6_hdr *)(reply_buf + sizeof(struct icmp6_hdr));
-        if (sent_ipv6->ip6_nxt != IPPROTO_ICMPV6) {
-            /* discard ICMPv6 message if we can't tell that it was caused by
-             * us, because the IPv6 header is not directly followed by an
-             * ICMPv6 header
-             */
-            dbg_printf("invoking packet next header is %d\n", sent_ipv6->ip6_nxt);
-            return 0;
-        }
-        sent_icmp = (struct icmp6_hdr *)(reply_buf + sizeof(struct icmp6_hdr) + sizeof(struct ip6_hdr));
-
-        if (sent_icmp->icmp6_type != ICMP6_ECHO_REQUEST || sent_icmp->icmp6_id != ident6) {
-            /* not caused by us */
-            return 0;
+        memcpy(&sent_ipv6, bytes + sizeof(struct icmp6_hdr), sizeof(sent_ipv6));
+        if (sent_ipv6.ip6_nxt != IPPROTO_ICMPV6) {
+            dbg_printf("invoking packet next header is %d\n", sent_ipv6.ip6_nxt);
+            return ICMP_DECODE_INVALID;
         }
 
-        seqmap_value = seqmap_fetch(ntohs(sent_icmp->icmp6_seq), current_time_ns);
-        if (seqmap_value == NULL) {
-            return 0;
+        memcpy(&sent_icmp, bytes + sizeof(struct icmp6_hdr) + sizeof(struct ip6_hdr), sizeof(sent_icmp));
+        if (sent_icmp.icmp6_type != ICMP6_ECHO_REQUEST) {
+            return ICMP_DECODE_INVALID;
         }
 
-        format_numeric_addr(response_addr, addr_ascii, sizeof(addr_ascii));
-        h = table[seqmap_value->host_nr];
-
-        switch (icp->icmp6_type) {
-        case ICMP6_DST_UNREACH:
-            if (icp->icmp6_code > ICMP6_UNREACH_MAXCODE) {
-                print_warning("ICMPv6 Destination Unreachable (Code %d) from %s for ICMPv6 Echo Request sent to %s",
-                    icp->icmp6_code, addr_ascii, h->host);
-            } else {
-                print_warning("ICMPv6 Destination Unreachable (%s) from %s for ICMPv6 Echo Request sent to %s",
-                    icmp6_unreach_str[icp->icmp6_code], addr_ascii, h->host);
-            }
-            print_warning("\n");
-            num_othericmprcvd++;
-            break;
-
-        case ICMP6_PACKET_TOO_BIG:
-            print_warning("ICMPv6 Packet Too Big from %s for ICMPv6 Echo Request sent to %s\n",
-                addr_ascii, h->host);
-            num_othericmprcvd++;
-            break;
-
-        case ICMP6_TIME_EXCEEDED:
-            if (icp->icmp6_code > ICMP6_TIME_EXCEEDED_MAXCODE) {
-                print_warning("ICMPv6 Time Exceeded (Code %d) from %s for ICMPv6 Echo Request sent to %s",
-                    icp->icmp6_code, addr_ascii, h->host);
-            } else {
-                print_warning("ICMPv6 Time Exceeded (%s) from %s for ICMPv6 Echo Request sent to %s",
-                    icmp6_time_exceeded_str[icp->icmp6_code], addr_ascii, h->host);
-            }
-            print_warning("\n");
-            num_othericmprcvd++;
-            break;
-
-        case ICMP6_PARAM_PROB:
-            if (icp->icmp6_code > ICMP6_PARAM_PROB_MAXCODE) {
-                print_warning("ICMPv6 Parameter Problem (Code %d) from %s for ICMPv6 Echo Request sent to %s",
-                    icp->icmp6_code, addr_ascii, h->host);
-            } else {
-                print_warning("ICMPv6 Parameter Problem (%s) from %s for ICMPv6 Echo Request sent to %s",
-                    icmp6_param_prob_str[icp->icmp6_code], addr_ascii, h->host);
-            }
-            print_warning("\n");
-            num_othericmprcvd++;
-            break;
-
-        default:
-            print_warning("ICMPv6 Type %d Code %d from %s for ICMPv6 Echo Request sent to %s\n",
-                icp->icmp6_type, icp->icmp6_code, addr_ascii, h->host);
-            num_othericmprcvd++;
-            break;
-        }
-
-        return 0;
+        res->id = sent_icmp.icmp6_id;
+        res->seq = ntohs(sent_icmp.icmp6_seq);
+        res->icmp_type = icp.icmp6_type;
+        res->icmp_code = icp.icmp6_code;
+        return ICMP_DECODE_VALID_ERROR;
     }
 
-    *id = icp->icmp6_id;
-    *seq = ntohs(icp->icmp6_seq);
-
-    if (opt.print_reply_dst_on) {
-        if (local_addr == NULL || IN6_IS_ADDR_UNSPECIFIED(local_addr) || inet_ntop(AF_INET6, local_addr, ip_header_res->reply_dst_addr, sizeof(ip_header_res->reply_dst_addr)) == NULL) {
-            strncpy(ip_header_res->reply_dst_addr, "unknown", sizeof(ip_header_res->reply_dst_addr) - 1);
-            ip_header_res->reply_dst_addr[sizeof(ip_header_res->reply_dst_addr) - 1] = '\0';
-        }
-    }
-
-    return 1;
+    res->id = icp.icmp6_id;
+    res->seq = ntohs(icp.icmp6_seq);
+    res->icmp_type = icp.icmp6_type;
+    res->icmp_code = icp.icmp6_code;
+    return ICMP_DECODE_VALID_REPLY;
 }
 #endif
+
+/*
+ * Print a diagnostic line to stdout for a truncated ICMP / ICMPv6 packet.
+ *
+ * Inputs:
+ *   status        - ICMP_DECODE_TOO_SHORT or ICMP_DECODE_TOO_SHORT_TSTAMP.
+ *   len           - Received packet length in bytes.
+ *   response_addr - Source address of the received packet.
+ * Side effects:
+ *   Calls format_numeric_addr() (getnameinfo) and writes to stdout.
+ *   Caller is responsible for gating on opt.verbose_on.
+ */
+static void print_packet_too_short(
+    ICMP_DECODE_STATUS status,
+    size_t len,
+    struct sockaddr *response_addr)
+{
+    char buf[64];
+    const char *kind = "ICMP";
+
+    if (status == ICMP_DECODE_TOO_SHORT_TSTAMP) {
+        kind = "ICMP Timestamp Reply";
+    }
+#ifdef IPV6
+    else if (response_addr->sa_family == AF_INET6) {
+        kind = "ICMPv6";
+    }
+#endif
+    format_numeric_addr(response_addr, buf, sizeof(buf));
+    printf("received packet too short for %s (%d bytes from %s)\n", kind, (int)len, buf);
+}
+
+/*
+ * Record and optionally report an ICMP / ICMPv6 error referencing our ping.
+ *
+ * Inputs:
+ *   icmp_type     - Outer ICMP / ICMPv6 error type.
+ *   icmp_code     - Outer ICMP / ICMPv6 error code.
+ *   response_addr - Source address of the router/host that sent the error.
+ *   host          - Target hostname from HOST_ENTRY.
+ * Side effects:
+ *   Increments num_othericmprcvd for recognized IPv4 errors and all IPv6
+ *   errors. When !opt.quiet_on, calls format_numeric_addr() (getnameinfo)
+ *   and writes a warning to stderr via print_warning().
+ */
+static void handle_icmp_error(
+    uint8_t icmp_type,
+    uint8_t icmp_code,
+    struct sockaddr *response_addr,
+    const char *host)
+{
+    char addr_ascii[64];
+
+    if (response_addr->sa_family == AF_INET) {
+        const char *desc = icmp_error_desc_ipv4(icmp_type, icmp_code);
+        if (desc == NULL) {
+            return; /* LCOV_EXCL_LINE */
+        }
+        if (!opt.quiet_on) {
+            format_numeric_addr(response_addr, addr_ascii, sizeof(addr_ascii));
+            print_warning("%s from %s for ICMP Echo sent to %s\n", desc, addr_ascii, host);
+        }
+        num_othericmprcvd++;
+    }
+#ifdef IPV6
+    else if (response_addr->sa_family == AF_INET6) {
+        if (!opt.quiet_on) {
+            char desc[128];
+            format_icmp_error_ipv6(icmp_type, icmp_code, desc, sizeof(desc));
+            format_numeric_addr(response_addr, addr_ascii, sizeof(addr_ascii));
+            print_warning("%s from %s for ICMPv6 Echo Request sent to %s\n", desc, addr_ascii, host);
+        }
+        num_othericmprcvd++;
+    }
+#endif
+}
+
+/*
+ * Format the reply destination address into ip_header_res->reply_dst_addr.
+ *
+ * Inputs:
+ *   dec           - Decoded reply fields (ipv4_dst valid iff ip_hlen > 0).
+ *   family        - Address family of response_addr (AF_INET / AF_INET6).
+ *   local_addr_v6 - (IPV6 only) Local destination address from IPV6_PKTINFO.
+ * Outputs:
+ *   ip_header_res - Populates reply_dst_addr with the numeric address or
+ *                   "unknown" if unavailable or inet_ntop() fails.
+ * Side effects:
+ *   None.
+ */
+static void format_reply_dst(
+    const ICMP_DECODE_RESULT *dec,
+    int family,
+#ifdef IPV6
+    const struct in6_addr *local_addr_v6,
+#endif
+    IP_HEADER_RESULT *ip_header_res)
+{
+    const char *dst_str = NULL;
+
+    if (family == AF_INET) {
+        if (dec->ip_hlen > 0) {
+            dst_str = inet_ntop(AF_INET, &dec->ipv4_dst,
+                ip_header_res->reply_dst_addr, sizeof(ip_header_res->reply_dst_addr));
+        }
+    }
+#ifdef IPV6
+    else if (family == AF_INET6) {
+        if (local_addr_v6 != NULL && !IN6_IS_ADDR_UNSPECIFIED(local_addr_v6)) {
+            dst_str = inet_ntop(AF_INET6, local_addr_v6,
+                ip_header_res->reply_dst_addr, sizeof(ip_header_res->reply_dst_addr));
+        }
+    }
+#endif
+    if (dst_str == NULL) {
+        snprintf(ip_header_res->reply_dst_addr, sizeof(ip_header_res->reply_dst_addr), "unknown");
+    }
+}
 
 int wait_for_reply(int64_t wait_time)
 {
@@ -2810,8 +2929,9 @@ int wait_for_reply(int64_t wait_time)
     int this_count;
     int64_t recv_time = 0;
     SEQMAP_VALUE *seqmap_value;
-    unsigned short id;
-    unsigned short seq;
+    ICMP_DECODE_STATUS decode_status;
+    ICMP_DECODE_RESULT decode_res;
+    int expected_ident;
     IP_HEADER_RESULT ip_header_res = default_ip_header_result();
 
 #ifdef IPV6
@@ -2843,49 +2963,44 @@ int wait_for_reply(int64_t wait_time)
     if (recv_time == 0)
         recv_time = current_time_ns;
 
-    /* Process ICMP packet and retrieve id/seq */
+    /* Decode ICMP packet (pure parsing; no seqmap, ident, or I/O side effects) */
     if (response_addr.ss_family == AF_INET) {
-        int ip_hlen = decode_icmp_ipv4(
-            (struct sockaddr *)&response_addr,
-            recv_buf.buf,
-            recv_buf_len,
-            &id,
-            &seq,
-            &ip_header_res);
-        if (ip_hlen < 0) {
-            return 1;
-        }
-        if (id != ident4) {
-            return 1; /* packet received, but not the one we are looking for! */
-        }
-        if (!socket4_strips_ip_header) {
-            /* do not include IP header in returned size, to be consistent with ping(8) and also
-             * with fping with IPv6 hosts */
-            result -= ip_hlen;
-        }
+        unsigned int v4_flags = (socket4_strips_ip_header ? ICMP_DECODE_STRIPPED_IP_HDR : 0u) |
+            (opt.icmp_request_typ == 13 ? ICMP_DECODE_TIMESTAMP : 0u);
+        decode_status = decode_icmp_ipv4(recv_buf.buf, recv_buf_len, v4_flags, &decode_res);
+        expected_ident = ident4;
     }
 #ifdef IPV6
     else if (response_addr.ss_family == AF_INET6) {
-        if (!decode_icmp_ipv6(
-                (struct sockaddr *)&response_addr,
-                recv_buf.buf,
-                recv_buf_len,
-                &id,
-                &seq,
-                &ip_header_res,
-                &recv_dst_addr_ipv6)) {
-            return 1;
-        }
-        if (id != ident6) {
-            return 1; /* packet received, but not the one we are looking for! */
-        }
+        decode_status = decode_icmp_ipv6(recv_buf.buf, recv_buf_len, &decode_res);
+        expected_ident = ident6;
     }
 #endif
     else {
         return 1; /* LCOV_EXCL_LINE */
     }
 
-    seqmap_value = seqmap_fetch(seq, current_time_ns);
+    switch (decode_status) {
+    case ICMP_DECODE_VALID_REPLY:
+    case ICMP_DECODE_VALID_ERROR:
+        break;
+    case ICMP_DECODE_TOO_SHORT:
+    case ICMP_DECODE_TOO_SHORT_TSTAMP:
+        if (opt.verbose_on) {
+            print_packet_too_short(decode_status, recv_buf_len, (struct sockaddr *)&response_addr);
+        }
+        return 1;
+    case ICMP_DECODE_INVALID:
+        return 1;
+    /* Intentionally no default: rely on -Wswitch to catch new ICMP_DECODE_STATUS values. */
+    }
+
+    /* Single ident check + seqmap lookup for both replies and ICMP errors */
+    if (decode_res.id != expected_ident) {
+        return 1; /* packet received, but not the one we are looking for! */
+    }
+
+    seqmap_value = seqmap_fetch(decode_res.seq, current_time_ns);
     if (seqmap_value == NULL) {
         return 1;
     }
@@ -2893,6 +3008,24 @@ int wait_for_reply(int64_t wait_time)
     /* find corresponding host_entry */
     n = seqmap_value->host_nr;
     h = table[n];
+
+    if (decode_status == ICMP_DECODE_VALID_ERROR) {
+        handle_icmp_error(decode_res.icmp_type, decode_res.icmp_code,
+            (struct sockaddr *)&response_addr, h->host);
+        return 1;
+    }
+
+    /* do not include IP header in returned size, to be consistent with ping(8) and IPv6 */
+    result -= decode_res.ip_hlen;
+    if (decode_res.ip_hlen > 0) {
+        ip_header_res.tos = decode_res.ip_tos;
+        ip_header_res.ttl = decode_res.ip_ttl;
+    }
+    if (decode_res.has_tstamp) {
+        ip_header_res.otime_ms = decode_res.otime_ms;
+        ip_header_res.rtime_ms = decode_res.rtime_ms;
+        ip_header_res.ttime_ms = decode_res.ttime_ms;
+    }
     this_count = seqmap_value->ping_count;
     this_reply = recv_time - seqmap_value->ping_ts;
     /* Clamp to 0 in case of backward CLOCK_REALTIME adjustments or timestamp skew */
@@ -2990,6 +3123,13 @@ int wait_for_reply(int64_t wait_time)
             char buf[64];
             format_numeric_addr((struct sockaddr *)&response_addr, buf, sizeof(buf));
             fprintf(stderr, " [<- %s]", buf);
+        }
+        if (opt.print_reply_dst_on) {
+            format_reply_dst(&decode_res, response_addr.ss_family,
+#ifdef IPV6
+                &recv_dst_addr_ipv6,
+#endif
+                &ip_header_res);
         }
         print_recv_ext(&ip_header_res,
             recv_time,

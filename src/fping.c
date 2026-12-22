@@ -2012,6 +2012,8 @@ void main_loop(void)
                 print_per_system_splits_json(reset_interval);
             else
                 print_per_system_splits(reset_interval);
+            /* Refresh after potentially slow SIGQUIT snapshot I/O before checking next_report_time / timers */
+            update_current_time();
         }
 
         /* Print report */
@@ -2025,6 +2027,9 @@ void main_loop(void)
             else {
                 print_per_system_splits(1);
             }
+
+            /* Refresh after potentially slow report I/O before advancing next_report_time and next loop timers */
+            update_current_time();
 
             while (current_time_ns >= next_report_time) {
                 next_report_time += report_interval;
@@ -2180,8 +2185,9 @@ int send_ping(HOST_ENTRY *h, int index)
     int ret = 1;
     uint8_t proto = ICMP_ECHO;
 
-    update_current_time();
-    h->last_send_time = current_time_ns;
+    /* Allocate icmp_seq before packet construction (needed for calcsum()), using
+     * main_loop()'s current_time_ns for wraparound expiry checks; the exact send
+     * timestamp is captured inside socket_sendto_ping_ipv{4,6}() before sendto(). */
     myseq = seqmap_add(h->i, index, current_time_ns);
 
     dbg_printf("%s [%d]: send ping\n", h->host, index);
@@ -2199,6 +2205,10 @@ int send_ping(HOST_ENTRY *h, int index)
     else {
         return 0;
     }
+
+    /* socket_sendto_ping_ipv{4,6}() refreshed current_time_ns right before send (preserving errno) */
+    h->last_send_time = current_time_ns;
+    seqmap_update_timestamp(myseq, current_time_ns);
 
     /* error sending? */
     if (

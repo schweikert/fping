@@ -144,6 +144,13 @@ void socket_set_src_addr_ipv6(int s, struct in6_addr* src_addr, int *ident)
     }
 }
 
+/* Build and send an ICMPv6 Echo Request packet to `saddr`.
+ *
+ * - Inputs: `s` socket fd, `saddr`/`saddr_len` destination, `icmp_seq_nr`
+ *   (host byte order), `icmp_id_nr` (wire byte order).
+ * - Returns: bytes sent, or -1 on error with `errno` set by sendto()/sendmsg().
+ * - Side effect: updates `current_time_ns` right before the send syscall.
+ */
 int socket_sendto_ping_ipv6(int s, struct sockaddr* saddr, socklen_t saddr_len, uint16_t icmp_seq_nr, uint16_t icmp_id_nr)
 {
     struct icmp6_hdr* icp;
@@ -198,9 +205,13 @@ int socket_sendto_ping_ipv6(int s, struct sockaddr* saddr, socklen_t saddr_len, 
             pktinfo->ipi6_addr = outgoing_src_addr_ipv6;
         }
 
+        /* Refresh send timestamp right before sendmsg() to exclude -R payload fill and cmsg setup from RTT */
+        update_current_time();
         return sendmsg(s, &msg, 0);
     }
 #endif
 
+    /* Refresh send timestamp right before sendto() to exclude -R payload fill from RTT */
+    update_current_time();
     return sendto(s, icp, ping_pkt_size_ipv6, 0, saddr, saddr_len);
 }

@@ -152,6 +152,14 @@ unsigned short calcsum(unsigned short* buffer, int length)
     return ~sum;
 }
 
+/* Build and send an ICMPv4 ping packet to `saddr`.
+ *
+ * - Inputs: `s` socket fd, `saddr`/`saddr_len` destination, `icmp_seq_nr`
+ *   (host byte order), `icmp_id_nr` (wire byte order), `icmp_proto`
+ *   (ICMP_ECHO or ICMP_TSTAMP).
+ * - Returns: bytes sent, or -1 on error with `errno` set by sendto()/sendmsg().
+ * - Side effect: updates `current_time_ns` right before the send syscall.
+ */
 int socket_sendto_ping_ipv4(int s, struct sockaddr* saddr, socklen_t saddr_len, uint16_t icmp_seq_nr, uint16_t icmp_id_nr, uint8_t icmp_proto)
 {
     struct icmp* icp;
@@ -218,9 +226,13 @@ int socket_sendto_ping_ipv4(int s, struct sockaddr* saddr, socklen_t saddr_len, 
             pktinfo->ipi_spec_dst = outgoing_src_addr_ipv4;
         }
 
+        /* Refresh send timestamp right before sendmsg() to exclude -R payload fill, checksum, and cmsg setup from RTT */
+        update_current_time();
         return sendmsg(s, &msg, 0);
     }
 #endif
 
+    /* Refresh send timestamp right before sendto() to exclude -R payload fill and checksum from RTT */
+    update_current_time();
     return sendto(s, icp, ping_pkt_size_ipv4, 0, saddr, saddr_len);
 }

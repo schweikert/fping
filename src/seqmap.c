@@ -108,6 +108,17 @@ unsigned int seqmap_add(unsigned int host_nr, unsigned int ping_count, int64_t t
     return current_id;
 }
 
+/* Update slot `id`'s send timestamp in place to `timestamp` (ns).
+ * Out-of-range `id` and `timestamp == 0` (the unused-slot sentinel) are ignored. */
+void seqmap_update_timestamp(unsigned int id, int64_t timestamp)
+{
+    if (id >= SEQMAP_MAXSEQ || timestamp == 0) {
+        return;
+    }
+
+    seqmap_map[id].ping_ts = timestamp;
+}
+
 SEQMAP_VALUE* seqmap_fetch(unsigned int id, int64_t now)
 {
     SEQMAP_VALUE* value;

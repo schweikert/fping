@@ -119,7 +119,12 @@ TEST sendto_icmp_echo_odd_random_valid_checksum(void)
     sa.sin_family = AF_INET;
     inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
 
-    (void)socket_sendto_ping_ipv4(-1, (struct sockaddr *)&sa, sizeof(sa), 11, htons(0x1337), ICMP_ECHO);
+    current_time_ns = 0;
+    errno = 0;
+    int rc = socket_sendto_ping_ipv4(-1, (struct sockaddr *)&sa, sizeof(sa), 11, htons(0x1337), ICMP_ECHO);
+    ASSERT_EQ(-1, rc);
+    ASSERT_EQ(EBADF, errno);
+    ASSERT(current_time_ns > 0);
 
     ASSERT_EQ((size_t)(ICMP_MINLEN + 5), ping_pkt_size_ipv4);
     ASSERT_EQ(0, calcsum((unsigned short *)ping_buffer_ipv4, (int)ping_pkt_size_ipv4));
@@ -143,10 +148,12 @@ TEST sendto_with_outgoing_iface_builds_packet(void)
 
     /* Invalid fd -1 makes sendmsg()/sendto() fail with EBADF right after
      * constructing the ICMP packet and IP_PKTINFO cmsg. */
+    current_time_ns = 0;
     errno = 0;
     int rc = socket_sendto_ping_ipv4(-1, (struct sockaddr *)&sa, sizeof(sa), 3, htons(0x5678), ICMP_ECHO);
     ASSERT_EQ(-1, rc);
     ASSERT_EQ(EBADF, errno);
+    ASSERT(current_time_ns > 0);
 
     ASSERT_EQ((size_t)(ICMP_MINLEN + DEFAULT_PING_DATA_SIZE), ping_pkt_size_ipv4);
     ASSERT_EQ(0, calcsum((unsigned short *)ping_buffer_ipv4, (int)ping_pkt_size_ipv4));

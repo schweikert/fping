@@ -60,6 +60,7 @@ static int64_t seqmap_timeout_in_ns;
 
 #define SEQMAP_UNASSIGNED_HOST_NR UINT_MAX
 
+/* Initialize the sequence map table with the given expiration timeout (ns). */
 void seqmap_init(int64_t timeout)
 {
     seqmap_timeout_in_ns = timeout;
@@ -72,6 +73,21 @@ void seqmap_init(int64_t timeout)
     }
 }
 
+/*
+ * Allocate a sequence number for a host and ping index.
+ *
+ * Inputs:
+ *   host_nr: target host index in table (HOST_ENTRY.i).
+ *   ping_count: per-host 0-based ping index.
+ *   timestamp: send timestamp in nanoseconds (0 is reserved for unused slots).
+ *
+ * Returns:
+ *   Allocated sequence number in [0, SEQMAP_MAXSEQ - 1].
+ *
+ * Side effects:
+ *   Records the (host_nr, ping_count, timestamp) mapping; writes an error to
+ *   stderr and exits if uninitialized or all sequence numbers are unexpired.
+ */
 unsigned int seqmap_add(unsigned int host_nr, unsigned int ping_count, int64_t timestamp)
 {
     unsigned int current_id;
@@ -108,8 +124,11 @@ unsigned int seqmap_add(unsigned int host_nr, unsigned int ping_count, int64_t t
     return current_id;
 }
 
-/* Update slot `id`'s send timestamp in place to `timestamp` (ns).
- * Out-of-range `id` and `timestamp == 0` (the unused-slot sentinel) are ignored. */
+/*
+ * Update slot id's send timestamp in place to timestamp (nanoseconds),
+ * preserving errno. Out-of-range id (>= SEQMAP_MAXSEQ) and timestamp == 0
+ * are ignored.
+ */
 void seqmap_update_timestamp(unsigned int id, int64_t timestamp)
 {
     if (id >= SEQMAP_MAXSEQ || timestamp == 0) {
@@ -119,6 +138,10 @@ void seqmap_update_timestamp(unsigned int id, int64_t timestamp)
     seqmap_map[id].ping_ts = timestamp;
 }
 
+/*
+ * Look up an unexpired sequence map entry by id (at timestamp now in ns),
+ * or return NULL if unused, expired, or out of range.
+ */
 SEQMAP_VALUE* seqmap_fetch(unsigned int id, int64_t now)
 {
     SEQMAP_VALUE* value;

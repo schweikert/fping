@@ -2,6 +2,10 @@
 #include "flags.h"
 #include "options.h"
 
+/*
+ * Return an Options struct populated with default settings (time fields in
+ * nanoseconds).
+ */
 Options options_init(void)
 {
     Options o = { 0 };
@@ -24,6 +28,7 @@ Options options_init(void)
 Options opt;
 
 #if defined(DEBUG) || defined(_DEBUG)
+/* Return a zero-initialized DebugOptions struct. */
 DebugOptions debug_options_init(void)
 {
     DebugOptions o = { 0 };

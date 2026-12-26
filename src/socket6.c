@@ -56,6 +56,20 @@ static struct in6_addr outgoing_src_addr_ipv6;
 static int outgoing_src_addr_set_ipv6 = 0;
 #endif
 
+/*
+ * Open a non-blocking ICMPv6 socket, falling back from SOCK_RAW to
+ * unprivileged SOCK_DGRAM.
+ *
+ * Outputs:
+ *   socktype: set to SOCK_RAW or fallback SOCK_DGRAM.
+ *
+ * Returns:
+ *   Open socket file descriptor (>= 0), or -1 on error (with errno set).
+ *
+ * Side effects:
+ *   On SOCK_RAW sockets, installs an ICMP6_FILTER for echo replies and
+ *   handled ICMPv6 errors (exiting with status 4 if setsockopt() fails).
+ */
 int open_ping_socket_ipv6(int *socktype)
 {
     int s;
@@ -99,6 +113,10 @@ int open_ping_socket_ipv6(int *socktype)
     return s;
 }
 
+/*
+ * Set the outgoing interface index for IPv6 IPV6_PKTINFO sends (or 0 to use
+ * normal routing); no-op when IPV6_PKTINFO is not defined.
+ */
 void socket_set_outgoing_iface_ipv6(unsigned int ifindex)
 {
 #ifdef IPV6_PKTINFO
@@ -108,6 +126,7 @@ void socket_set_outgoing_iface_ipv6(unsigned int ifindex)
 #endif
 }
 
+/* Allocate the IPv6 ICMP send buffer for ping_data_size payload bytes. */
 void init_ping_buffer_ipv6(size_t ping_data_size)
 {
     /* allocate ping buffer */
@@ -117,6 +136,23 @@ void init_ping_buffer_ipv6(size_t ping_data_size)
         crash_and_burn("can't malloc ping packet"); /* LCOV_EXCL_LINE */
 }
 
+/*
+ * Bind an ICMPv6 socket to a source address and optionally query its
+ * kernel-assigned ICMPv6 identifier.
+ *
+ * Inputs:
+ *   s: open ICMPv6 socket file descriptor.
+ *   src_addr: source IPv6 address to bind (in6addr_any for kernel default).
+ *   ident: optional ICMPv6 identifier pointer (NULL to skip lookup).
+ *
+ * Outputs:
+ *   ident: updated to the kernel-assigned ICMPv6 identifier (network byte
+ *       order) when non-NULL and non-zero (SOCK_DGRAM sockets).
+ *
+ * Side effects:
+ *   Binds socket s (and records *src_addr for outgoing-interface sends),
+ *   exiting on failure.
+ */
 void socket_set_src_addr_ipv6(int s, struct in6_addr* src_addr, int *ident)
 {
     struct sockaddr_in6 sa;
@@ -144,12 +180,21 @@ void socket_set_src_addr_ipv6(int s, struct in6_addr* src_addr, int *ident)
     }
 }
 
-/* Build and send an ICMPv6 Echo Request packet to `saddr`.
+/*
+ * Build and send an ICMPv6 Echo Request packet to saddr.
  *
- * - Inputs: `s` socket fd, `saddr`/`saddr_len` destination, `icmp_seq_nr`
- *   (host byte order), `icmp_id_nr` (wire byte order).
- * - Returns: bytes sent, or -1 on error with `errno` set by sendto()/sendmsg().
- * - Side effect: updates `current_time_ns` right before the send syscall.
+ * Inputs:
+ *   s: open ICMPv6 socket file descriptor.
+ *   saddr: destination IPv6 socket address.
+ *   saddr_len: size of *saddr in bytes.
+ *   icmp_seq_nr: ICMPv6 sequence number in host byte order.
+ *   icmp_id_nr: ICMPv6 identifier in network byte order.
+ *
+ * Returns:
+ *   Bytes sent on success, or -1 on error (with errno set).
+ *
+ * Side effects:
+ *   Updates current_time_ns right before sending.
  */
 int socket_sendto_ping_ipv6(int s, struct sockaddr* saddr, socklen_t saddr_len, uint16_t icmp_seq_nr, uint16_t icmp_id_nr)
 {

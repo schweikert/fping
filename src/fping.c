@@ -354,21 +354,13 @@ unsigned int fwmark = 0;
 char *filename = NULL; /* file containing hosts to ping */
 
 #if defined(SO_MARK) || defined(SO_BINDTODEVICE)
-/************************************************************
-
-  Function: p_setsockopt
-
-*************************************************************
-
-  Inputs:  p_uid: privileged uid. Others as per setsockopt(2)
-
-  Description:
-
-  Elevates privileges to p_uid when required, calls
-  setsockopt, and drops privileges back.
-
-************************************************************/
-
+/*
+ * Temporarily elevate effective UID to p_uid if needed, call setsockopt(),
+ * and restore the previous effective UID (returning setsockopt()'s result).
+ *
+ * Logs a warning if elevation fails, and exits with status 4 if dropping
+ * privileges back fails.
+ */
 static int p_setsockopt(uid_t p_uid, int sockfd, int level, int optname,
     const void *optval, socklen_t optlen)
 {
@@ -469,9 +461,13 @@ static void check_oiface_family(int family)
     (void)family;
 }
 
-/* Socket-availability normalization in fping_main() pins hints_ai_family when
- * only one socket family is open; we keep AF_UNSPEC un-narrowed so add_addr()
- * fails closed with a clear error on unsupported or mixed/-m targets. */
+/*
+ * Validate and configure the outgoing network interface (--oiface) for
+ * IP_PKTINFO / IPV6_PKTINFO sends (leaving AF_UNSPEC un-narrowed so target
+ * resolution fails closed on unsupported families).
+ *
+ * Writes an error to stderr and exits with status 1 if unsupported or unknown.
+ */
 static void configure_oiface(const char *iface)
 {
 #if !HAVE_OIFACE
@@ -493,20 +489,7 @@ static void configure_oiface(const char *iface)
 #endif
 }
 
-/************************************************************
-
-  Function: fping_main
-
-*************************************************************
-
-  Inputs:  int argc, char** argv
-
-  Description:
-
-  Main program entry point
-
-************************************************************/
-
+/* Main CLI entry point (mutates argv in place; does not return). */
 int fping_main(int argc, char **argv)
 {
 /* Debug: debug_options_init() and CPU Performance */
@@ -1538,7 +1521,10 @@ static inline int64_t timespec_ns(struct timespec *a)
     return ((int64_t)a->tv_sec * 1000000000) + a->tv_nsec;
 }
 
-/* Convert a CLOCKID timestamp (ns) to CLOCK_REALTIME wall-clock time (ns). */
+/*
+ * Convert a CLOCKID nanosecond timestamp to CLOCK_REALTIME nanoseconds since
+ * the Unix epoch.
+ */
 int64_t get_wallclock_ns(int64_t timestamp_ns)
 {
 #if CLOCKID_IS_REALTIME
@@ -1552,7 +1538,7 @@ int64_t get_wallclock_ns(int64_t timestamp_ns)
 }
 
 #ifdef HAVE_SO_TIMESTAMPNS
-/* convert a struct timeval to nanoseconds */
+/* Convert a struct timeval to nanoseconds. */
 static inline int64_t timeval_ns(struct timeval *a)
 {
     return ((int64_t)a->tv_sec * 1000000000) + ((int64_t)a->tv_usec * 1000);
@@ -2037,21 +2023,10 @@ void main_loop(void)
     }
 }
 
-/************************************************************
-
-  Function: signal_handler
-
-*************************************************************
-
-  Inputs:  int signum
-
-  Description:
-
-  SIGQUIT signal handler - set flag and return
-  SIGINT signal handler - set flag and return
-
-************************************************************/
-
+/*
+ * Signal handler for SIGINT and SIGQUIT: sets finish_requested = 1 on SIGINT
+ * or status_snapshot = 1 on SIGQUIT for deferred handling in main_loop().
+ */
 void signal_handler(int signum)
 {
     switch (signum) {
@@ -2065,12 +2040,7 @@ void signal_handler(int signum)
     }
 }
 
-/************************************************************
-
-  Function: update_current_time
-
-*************************************************************/
-
+/* Refresh global current_time_ns from CLOCKID. */
 void update_current_time(void)
 {
     struct timespec ts = { 0 };
@@ -2078,20 +2048,7 @@ void update_current_time(void)
     current_time_ns = timespec_ns(&ts);
 }
 
-/************************************************************
-
-  Function: finish
-
-*************************************************************
-
-  Inputs:  void (none)
-
-  Description:
-
-  Main program clean up and exit point
-
-************************************************************/
-
+/* Print final target and global summaries and exit with the run status. */
 FPING_NORETURN void finish(void)
 {
     int i;
@@ -2159,24 +2116,23 @@ FPING_NORETURN void finish(void)
     exit(0);
 }
 
-/************************************************************
-
-  Function: send_ping
-
-*************************************************************
-
-  Inputs:  int s, HOST_ENTRY *h
-
-  Description:
-
-  Compose and transmit an ICMP_ECHO REQUEST packet.  The IP packet
-  will be added on by the kernel.  The ID field is our UNIX process ID,
-  and the sequence number is an index into an array of outstanding
-  ping requests. The sequence number will later be used to quickly
-  figure out who the ping reply came from.
-
-************************************************************/
-
+/*
+ * Transmit an ICMP (Echo/Timestamp) or ICMPv6 ping to h and schedule its
+ * timeout event.
+ *
+ * Inputs:
+ *   h: target host entry.
+ *   index: per-host 0-based ping index.
+ *
+ * Returns:
+ *   1 if sent (or failed with EHOSTDOWN), or 0 if no matching socket is open
+ *   or sending fails with another error.
+ *
+ * Side effects:
+ *   Refreshes current_time_ns, updates h->last_send_time, last_send_time, and
+ *   num_pingsent, and enqueues a timeout on event_queue_timeout (or records
+ *   the send error on h).
+ */
 int send_ping(HOST_ENTRY *h, int index)
 {
     int n;
@@ -2299,9 +2255,10 @@ static int socket_can_read(struct timeval *timeout)
     return -1;
 }
 
-/* Kernels pass TOS/TTL/TCLASS/HOPLIMIT cmsgs in host byte order either widened
- * to C `int` (RFC 3542, Linux IP_TTL) or as a single `uint8_t` byte (Linux
- * IP_TOS, BSD IP_RECVTTL/IP_RECVTOS).
+/*
+ * Extract a control-message value delivered as an int (RFC 3542, Linux IP_TTL)
+ * or a uint8_t (Linux IP_TOS, BSD IP_RECVTTL/IP_RECVTOS) into *out, leaving
+ * *out unchanged if cmsg_len matches neither.
  */
 static void cmsg_extract_int_or_byte(struct cmsghdr *cmsg, int *out)
 {
@@ -2450,11 +2407,22 @@ packet_received:
     return recv_len;
 }
 
-/* stats_add: update host statistics for a single packet that was received (or timed out)
- * h: host entry to update
- * index: if in count mode: index number for this ping packet (-1 otherwise)
- * success: 1 if response received, 0 otherwise
- * latency: response time, in ns
+/*
+ * Update per-host statistics for a single received or timed-out ping.
+ *
+ * Inputs:
+ *   h: target host entry to update.
+ *   index: per-host 0-based ping index (< 0 skips h->resp_times).
+ *   success: non-zero if a reply was received, 0 on timeout.
+ *   latency: round-trip time in nanoseconds (ignored when !success).
+ *
+ * Outputs:
+ *   h: increments cumulative and interval sent counters, updates
+ *       receive/min/max/total RTT stats on success, and records latency or
+ *       RESP_TIMEOUT in resp_times[index] when !opt.loop_on && index >= 0.
+ *
+ * Side effects:
+ *   Increments global num_timeout when !success.
  */
 void stats_add(HOST_ENTRY *h, int index, int success, int64_t latency)
 {
@@ -2502,9 +2470,7 @@ void stats_add(HOST_ENTRY *h, int index, int success, int64_t latency)
     }
 }
 
-/* stats_reset_interval: reset interval statistics
- * h: host entry to update
- */
+/* Reset a host's per-interval statistics counters to zero. */
 void stats_reset_interval(HOST_ENTRY *h)
 {
     h->num_sent_i = 0;
@@ -2531,17 +2497,8 @@ static inline int ipv4_header_len(const struct ip *ip)
 }
 
 /*
- * Return a static description string for a handled IPv4 ICMP error type/code.
- *
- * Inputs:
- *   icmp_type - Outer IPv4 ICMP type.
- *   icmp_code - Outer IPv4 ICMP code.
- * Returns:
- *   Static description string for the 5 handled RFC 792 error types
- *   (ICMP_UNREACH, ICMP_SOURCEQUENCH, ICMP_REDIRECT, ICMP_TIMXCEED,
- *   ICMP_PARAMPROB), or NULL for any other type.
- * Side effects:
- *   None (pure lookup).
+ * Return a static description string for a handled IPv4 ICMP error type/code,
+ * or NULL if unhandled.
  */
 const char *icmp_error_desc_ipv4(uint8_t icmp_type, uint8_t icmp_code)
 {
@@ -2567,24 +2524,24 @@ const char *icmp_error_desc_ipv4(uint8_t icmp_type, uint8_t icmp_code)
  * Decode a raw IPv4 ICMP packet into *res.
  *
  * Inputs:
- *   reply_buf     - Received packet bytes (need not be struct-aligned).
- *   reply_buf_len - Length of reply_buf in bytes.
- *   flags         - Bitmask of ICMP_DECODE_STRIPPED_IP_HDR and/or
- *                   ICMP_DECODE_TIMESTAMP.
+ *   reply_buf: received packet bytes (need not be struct-aligned).
+ *   reply_buf_len: length of reply_buf in bytes.
+ *   flags: bitmask of ICMP_DECODE_STRIPPED_IP_HDR and/or
+ *       ICMP_DECODE_TIMESTAMP.
+ *
  * Outputs:
- *   res           - Non-NULL; zero-initialized on entry. On
- *                   ICMP_DECODE_VALID_REPLY, populates id (net order),
- *                   seq (host order), icmp_type, icmp_code, ip_hlen,
- *                   has_tstamp, plus ip_tos/ip_ttl/ipv4_dst (if ip_hlen > 0)
- *                   and otime_ms/rtime_ms/ttime_ms (if has_tstamp).
- *                   On ICMP_DECODE_VALID_ERROR, populates quoted id/seq,
- *                   outer icmp_type/icmp_code, and ip_hlen.
+ *   res: zero-initialized on entry. On ICMP_DECODE_VALID_REPLY, populates id
+ *       (network order), seq (host order), icmp_type, icmp_code, ip_hlen,
+ *       has_tstamp, plus ip_tos/ip_ttl/ipv4_dst (if ip_hlen > 0) and
+ *       otime_ms/rtime_ms/ttime_ms (if has_tstamp). On
+ *       ICMP_DECODE_VALID_ERROR, populates quoted id/seq, outer
+ *       icmp_type/icmp_code, and ip_hlen.
+ *
  * Returns:
- *   ICMP_DECODE_STATUS (see fping.h). When not stripped, truncated (< 20B) or
- *   invalid (ip_hl < 5) outer IPv4 header returns ICMP_DECODE_INVALID;
- *   short ICMP/Timestamp returns ICMP_DECODE_TOO_SHORT / ICMP_DECODE_TOO_SHORT_TSTAMP.
- * Side effects:
- *   None (pure function; does not read or modify global state or perform I/O).
+ *   ICMP_DECODE_STATUS (see fping.h). When not stripped, a truncated (< 20B)
+ *   or invalid (ip_hl < 5) outer IPv4 header returns ICMP_DECODE_INVALID;
+ *   short ICMP/Timestamp packets return ICMP_DECODE_TOO_SHORT or
+ *   ICMP_DECODE_TOO_SHORT_TSTAMP.
  */
 ICMP_DECODE_STATUS decode_icmp_ipv4(
     const void *reply_buf,
@@ -2686,14 +2643,13 @@ ICMP_DECODE_STATUS decode_icmp_ipv4(
  * Format a human-readable description for an ICMPv6 error type/code into buf.
  *
  * Inputs:
- *   icmp_type - Outer ICMPv6 type.
- *   icmp_code - Outer ICMPv6 code.
- *   buflen    - Capacity of buf in bytes.
+ *   icmp_type: outer ICMPv6 type.
+ *   icmp_code: outer ICMPv6 code.
+ *   buflen: capacity of buf in bytes.
+ *
  * Outputs:
- *   buf       - Receives NUL-terminated description when buflen > 0 (truncated
- *               if buflen is smaller than the formatted string).
- * Side effects:
- *   None (pure formatting into caller buffer).
+ *   buf: NUL-terminated error description when buflen > 0 (truncated if
+ *       buflen is smaller than the formatted string).
  */
 void format_icmp_error_ipv6(uint8_t icmp_type, uint8_t icmp_code, char *buf, size_t buflen)
 {
@@ -2739,20 +2695,18 @@ void format_icmp_error_ipv6(uint8_t icmp_type, uint8_t icmp_code, char *buf, siz
  * Decode a raw ICMPv6 packet (outer IPv6 header already stripped by kernel).
  *
  * Inputs:
- *   reply_buf     - Received ICMPv6 bytes (need not be struct-aligned).
- *   reply_buf_len - Length of reply_buf in bytes.
+ *   reply_buf: received ICMPv6 bytes (need not be struct-aligned).
+ *   reply_buf_len: length of reply_buf in bytes.
+ *
  * Outputs:
- *   res           - Non-NULL; zero-initialized on entry. On
- *                   ICMP_DECODE_VALID_REPLY, populates id (net order),
- *                   seq (host order), icmp_type, and icmp_code.
- *                   On ICMP_DECODE_VALID_ERROR, populates quoted id/seq and
- *                   outer icmp_type/icmp_code.
+ *   res: zero-initialized on entry. On ICMP_DECODE_VALID_REPLY, populates id
+ *       (network order), seq (host order), icmp_type, and icmp_code. On
+ *       ICMP_DECODE_VALID_ERROR, populates quoted id/seq and outer
+ *       icmp_type/icmp_code.
+ *
  * Returns:
  *   ICMP_DECODE_STATUS (see fping.h). Any non-Echo-Reply ICMPv6 packet
  *   quoting an ICMP6_ECHO_REQUEST returns ICMP_DECODE_VALID_ERROR.
- * Side effects:
- *   Does not modify global state; under DEBUG builds with dbg_opt.trace_on,
- *   may log a trace line via dbg_printf() when quoted ip6_nxt != IPPROTO_ICMPV6.
  */
 ICMP_DECODE_STATUS decode_icmp_ipv6(
     const void *reply_buf,
@@ -2806,15 +2760,8 @@ ICMP_DECODE_STATUS decode_icmp_ipv6(
 #endif
 
 /*
- * Print a diagnostic line to stdout for a truncated ICMP / ICMPv6 packet.
- *
- * Inputs:
- *   status        - ICMP_DECODE_TOO_SHORT or ICMP_DECODE_TOO_SHORT_TSTAMP.
- *   len           - Received packet length in bytes.
- *   response_addr - Source address of the received packet.
- * Side effects:
- *   Calls format_numeric_addr() (getnameinfo) and writes to stdout.
- *   Caller is responsible for gating on opt.verbose_on.
+ * Write a diagnostic line to stdout for a truncated ICMP / ICMPv6 packet
+ * (caller gates on opt.verbose_on).
  */
 static void print_packet_too_short(
     ICMP_DECODE_STATUS status,
@@ -2837,17 +2784,9 @@ static void print_packet_too_short(
 }
 
 /*
- * Record and optionally report an ICMP / ICMPv6 error referencing our ping.
- *
- * Inputs:
- *   icmp_type     - Outer ICMP / ICMPv6 error type.
- *   icmp_code     - Outer ICMP / ICMPv6 error code.
- *   response_addr - Source address of the router/host that sent the error.
- *   host          - Target hostname from HOST_ENTRY.
- * Side effects:
- *   Increments num_othericmprcvd for recognized IPv4 errors and all IPv6
- *   errors. When !opt.quiet_on, calls format_numeric_addr() (getnameinfo)
- *   and writes a warning to stderr via print_warning().
+ * Record a recognized IPv4 or any IPv6 ICMP error referencing our ping by
+ * incrementing num_othericmprcvd, and write a warning to stderr when
+ * !opt.quiet_on.
  */
 static void handle_icmp_error(
     uint8_t icmp_type,
@@ -2885,14 +2824,13 @@ static void handle_icmp_error(
  * Format the reply destination address into ip_header_res->reply_dst_addr.
  *
  * Inputs:
- *   dec           - Decoded reply fields (ipv4_dst valid iff ip_hlen > 0).
- *   family        - Address family of response_addr (AF_INET / AF_INET6).
- *   local_addr_v6 - (IPV6 only) Local destination address from IPV6_PKTINFO.
+ *   dec: decoded reply fields (ipv4_dst valid iff ip_hlen > 0).
+ *   family: address family of response_addr (AF_INET / AF_INET6).
+ *   local_addr_v6: (IPV6 only) local destination address from IPV6_PKTINFO.
+ *
  * Outputs:
- *   ip_header_res - Populates reply_dst_addr with the numeric address or
- *                   "unknown" if unavailable or inet_ntop() fails.
- * Side effects:
- *   None.
+ *   ip_header_res: populates reply_dst_addr with the numeric address, or
+ *       "unknown" if unavailable or formatting fails.
  */
 static void format_reply_dst(
     const ICMP_DECODE_RESULT *dec,
@@ -3148,22 +3086,13 @@ int wait_for_reply(int64_t wait_time)
     return 1;
 }
 
-/************************************************************
-
-  Function: add_name
-
-*************************************************************
-
-  Inputs:  char* name
-
-  Description:
-
-  process input name for addition to target list
-  name can turn into multiple targets via multiple interfaces (-m)
-  or via NIS groups
-
-************************************************************/
-
+/*
+ * Resolve a target hostname or IP literal and register target host entries
+ * (all resolved addresses when opt.multif_on, otherwise the first).
+ *
+ * On lookup failure, increments num_noaddress, warns on stderr unless
+ * opt.quiet_on, and writes a JSON warning to stdout when opt.print_json_on.
+ */
 void add_name(char *name)
 {
     struct addrinfo *res0, *res, hints;
@@ -3277,18 +3206,11 @@ void add_name(char *name)
     freeaddrinfo(res0);
 }
 
-/************************************************************
-
-  Function: add_addr
-
-*************************************************************
-
-  Description:
-
-  add single address to list of hosts to be pinged
-
-************************************************************/
-
+/*
+ * Allocate and register a HOST_ENTRY for a resolved target address, updating
+ * num_hosts and max_hostname_len and scheduling its initial ping. Exits if
+ * opt.oiface is unsupported for ipaddr->sa_family.
+ */
 void add_addr(char *name, char *host, struct sockaddr *ipaddr, socklen_t ipaddr_len)
 {
     HOST_ENTRY *p;
@@ -3358,50 +3280,21 @@ void add_addr(char *name, char *host, struct sockaddr *ipaddr, socklen_t ipaddr_
     num_hosts++;
 }
 
-/************************************************************
-
-  Function: crash_and_burn
-
-*************************************************************
-
-  Inputs:  char* message
-
-  Description:
-
-************************************************************/
-
+/* Print a fatal error message to stderr and exit. */
 FPING_NORETURN void crash_and_burn(char *message)
 {
     fprintf(stderr, "%s: %s\n", prog, message);
     exit(4);
 }
 
-/************************************************************
-
-  Function: errno_crash_and_burn
-
-*************************************************************
-
-  Inputs:  char* message
-
-  Description:
-
-************************************************************/
-
+/* Print a fatal error message with strerror(errno) to stderr and exit. */
 FPING_NORETURN void errno_crash_and_burn(char *message)
 {
     fprintf(stderr, "%s: %s : %s\n", prog, message, strerror(errno));
     exit(4);
 }
 
-/************************************************************
-
-  Function: print_warning
-
-  Description: fprintf(stderr, ...), unless running with -q
-
-*************************************************************/
-
+/* Write a printf-formatted warning to stderr when !opt.quiet_on. */
 void print_warning(const char *format, ...)
 {
     va_list args;
@@ -3414,11 +3307,10 @@ void print_warning(const char *format, ...)
 
 
 
-/************************************************************
-
-  Function: addr_cmp
-
-*************************************************************/
+/*
+ * Compare two socket addresses (< 0, 0, > 0) by address family and IPv4/IPv6
+ * host address, ignoring port, flowinfo, and scope_id.
+ */
 int addr_cmp(struct sockaddr *a, struct sockaddr *b)
 {
     if (a->sa_family != b->sa_family) {
@@ -3512,20 +3404,10 @@ void close_unused_sockets(HOST_ENTRY **hosts, int host_count, int *sock4, int *s
 }
 #endif
 
-/************************************************************
-
-  Function: ev_enqueue
-
-  Enqueue an event
-
-  The queue is sorted by event->ev_time, so that queue->first always points to
-  the earliest event.
-
-  We start scanning the queue from the tail, because we assume
-  that new events mostly get inserted with a event time higher
-  than the others.
-
-*************************************************************/
+/*
+ * Insert an unenqueued event into queue ordered by ascending ev_time (FIFO on
+ * equal ev_time).
+ */
 void ev_enqueue(struct event_queue *queue, struct event *event)
 {
     struct event *i;
@@ -3573,11 +3455,7 @@ void ev_enqueue(struct event_queue *queue, struct event *event)
     }
 }
 
-/************************************************************
-
-  Function: ev_dequeue
-
-*************************************************************/
+/* Remove and return the earliest event from queue, or NULL if empty. */
 struct event *ev_dequeue(struct event_queue *queue)
 {
     struct event *dequeued;
@@ -3591,11 +3469,10 @@ struct event *ev_dequeue(struct event_queue *queue)
     return dequeued;
 }
 
-/************************************************************
-
-  Function: ev_remove
-
-*************************************************************/
+/*
+ * Remove event from queue if enqueued. Returns 1 if removed, or 0 if not
+ * enqueued.
+ */
 int ev_remove(struct event_queue *queue, struct event *event)
 {
     if (!ev_is_enqueued(queue, event)) {
@@ -3620,18 +3497,10 @@ int ev_remove(struct event_queue *queue, struct event *event)
 
 
 
-/************************************************************
-
-  Function: usage
-
-*************************************************************
-
-  Inputs:  int: 0 if output on request, 1 if output because of wrong argument
-
-  Description:
-
-************************************************************/
-
+/*
+ * Write CLI usage help to stdout (is_error == 0) or stderr (is_error != 0)
+ * and terminate with exit(is_error).
+ */
 FPING_NORETURN void usage(int is_error)
 {
     FILE *out = is_error ? stderr : stdout;

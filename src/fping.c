@@ -275,6 +275,7 @@ static IP_HEADER_RESULT default_ip_header_result(void) {
     IP_HEADER_RESULT res;
     res.tos = -1;
     res.ttl = -1;
+    /* RFC 792 high-order bit marks non-standard/unset ICMP timestamps */
     res.otime_ms = 0x80000000U;
     res.rtime_ms = 0x80000000U;
     res.ttime_ms = 0x80000000U;
@@ -390,6 +391,7 @@ static int p_setsockopt(uid_t p_uid, int sockfd, int level, int optname,
 /* Maximum option time value in milliseconds so multiplying by 1e6 ns cannot overflow int64_t */
 #define MAX_OPT_TIME_VAL_MS ((double)(INT64_MAX / 2000000ULL))
 
+/* Parse a non-negative integer in [0, UINT_MAX]; calls usage(1) on error. */
 static unsigned long strtoul_strict(const char *arg, int base)
 {
     char *endptr;
@@ -410,6 +412,7 @@ static unsigned long strtoul_strict(const char *arg, int base)
     return val;
 }
 
+/* Parse a finite double in [0.0, max_val]; calls usage(1) on error. */
 static double strtod_strict(const char *arg, double max_val)
 {
     char *endptr;
@@ -430,6 +433,10 @@ static double strtod_strict(const char *arg, double max_val)
     return val;
 }
 
+/*
+ * Return the per-host timeout ring-buffer size for loop mode (arguments in
+ * matching time units), clamped to [1, SEQMAP_MAXSEQ].
+ */
 int calc_loop_event_storage_count(int64_t timeout, int64_t perhost_interval, int64_t interval)
 {
     int64_t min_interval = perhost_interval > interval ? perhost_interval : interval;
@@ -443,6 +450,7 @@ int calc_loop_event_storage_count(int64_t timeout, int64_t perhost_interval, int
     return (in_flight >= SEQMAP_MAXSEQ) ? SEQMAP_MAXSEQ : (int)(1 + in_flight);
 }
 
+/* Exit if --oiface is unsupported for family (AF_UNSPEC is a no-op). */
 static void check_oiface_family(int family)
 {
 #if !HAVE_OIFACE_IPV4
@@ -1545,6 +1553,10 @@ static inline int64_t timeval_ns(struct timeval *a)
 }
 #endif /* HAVE_SO_TIMESTAMPNS */
 
+/*
+ * Parse a CIDR target ("<ip>[%<scope>]/<prefix>"), mutating addr in place,
+ * and register the generated targets (exits on invalid input).
+ */
 void add_cidr(char *addr)
 {
     char *addr_end;
@@ -1611,6 +1623,10 @@ void add_cidr(char *addr)
     }
 }
 
+/*
+ * Register targets for host-order IPv4 CIDR net_addr/mask (mask in [1, 32];
+ * masks < 31 exclude network and broadcast addresses; exits on error).
+ */
 void add_cidr_ipv4(unsigned long net_addr, unsigned long mask)
 {
     unsigned long bitmask;
@@ -1640,6 +1656,10 @@ void add_cidr_ipv4(unsigned long net_addr, unsigned long mask)
 }
 
 #ifdef IPV6
+/*
+ * Register targets for IPv6 CIDR (net_upper, net_lower)/mask (mask in
+ * [65, 128], optional "%<scope>" scope_str; exits on error).
+ */
 void add_cidr_ipv6(uint64_t net_upper, uint64_t net_lower, unsigned long mask, const char *scope_str)
 {
     uint64_t bitmask_lower;
@@ -1662,6 +1682,10 @@ void add_cidr_ipv6(uint64_t net_upper, uint64_t net_lower, unsigned long mask, c
 }
 #endif /* IPV6 */
 
+/*
+ * Register targets in the inclusive numeric IP range [start, end] (no-op if
+ * end < start). Pins hints_ai_family to start's family; exits on error.
+ */
 void add_range(char *start, char *end)
 {
     struct addrinfo addr_hints;
@@ -1765,6 +1789,10 @@ void add_range(char *start, char *end)
     }
 }
 
+/*
+ * Register host-order IPv4 targets in [start_long, end_long] (inclusive;
+ * no-op if end_long < start_long; exits if > MAX_GENERATE).
+ */
 void add_addr_range_ipv4(unsigned long start_long, unsigned long end_long)
 {
     if (end_long < start_long) {
@@ -1806,6 +1834,10 @@ void uint64_to_be_octets(uint64_t num, uint8_t *be_octets)
     }
 }
 
+/*
+ * Register IPv6 targets in the inclusive range [start, end] with optional
+ * "%<scope>" scope_str (no-op if end < start; exits if > MAX_GENERATE).
+ */
 void add_addr_range_ipv6(uint64_t start_upper, uint64_t start_lower,
                          uint64_t end_upper, uint64_t end_lower,
                          const char *scope_str)
@@ -1850,6 +1882,11 @@ void add_addr_range_ipv6(uint64_t start_upper, uint64_t start_lower,
 }
 #endif /* IPv6 */
 
+/*
+ * Run the ping/timeout event loop until all events complete or
+ * finish_requested is set, dispatching deferred SIGQUIT snapshots and
+ * periodic reports.
+ */
 void main_loop(void)
 {
     int64_t lt;
@@ -2202,6 +2239,10 @@ int send_ping(HOST_ENTRY *h, int index)
     return (ret);
 }
 
+/*
+ * Wait up to *timeout (may be modified) for socket4 or socket6 to become
+ * readable; returns the ready fd (preferring socket4), or -1 if none.
+ */
 static int socket_can_read(struct timeval *timeout)
 {
     int nfound;
@@ -2271,6 +2312,14 @@ static void cmsg_extract_int_or_byte(struct cmsghdr *cmsg, int *out)
     }
 }
 
+/*
+ * Wait up to wait_time nanoseconds (>= 0; 0 polls without blocking) and
+ * receive one packet into reply_buf and reply_src_addr. Ancillary outputs
+ * (reply_timestamp in CLOCKID nanoseconds, ip_header_tos, ip_header_ttl,
+ * and optional recv_dst_addr_ipv6, which may be NULL) are left unchanged
+ * when absent. Returns the packet length in bytes (may exceed
+ * reply_buf_len), or 0 if no packet was received.
+ */
 static int receive_packet(int64_t wait_time,
     FPING_MAYBE_UNUSED int64_t *reply_timestamp,
     struct sockaddr *reply_src_addr,
@@ -2861,6 +2910,13 @@ static void format_reply_dst(
     }
 }
 
+/*
+ * Wait up to wait_time nanoseconds (>= 0; 0 polls without blocking) for an
+ * incoming ICMP / ICMPv6 packet and process it (cancelling its timeout,
+ * updating stats, and writing output). Refreshes current_time_ns on receipt
+ * and may set finish_requested. Returns 1 if a packet was read (even if
+ * ignored or an error), or 0 otherwise.
+ */
 int wait_for_reply(int64_t wait_time)
 {
     int result;
@@ -3332,11 +3388,19 @@ int addr_cmp(struct sockaddr *a, struct sockaddr *b)
     return 0; /* LCOV_EXCL_LINE */
 }
 
+/*
+ * Return non-zero if event is enqueued in queue (assumes event belongs to at
+ * most one queue).
+ */
 static int ev_is_enqueued(const struct event_queue *queue, const struct event *event)
 {
     return event->ev_prev != NULL || event->ev_next != NULL || queue->first == event;
 }
 
+/*
+ * Schedule ping event index (0-based) for host h at ev_time (CLOCKID
+ * nanoseconds); h must not already have a ping event enqueued.
+ */
 void host_add_ping_event(HOST_ENTRY *h, int index, int64_t ev_time)
 {
     struct event *event = h->event_storage_ping;
@@ -3349,6 +3413,11 @@ void host_add_ping_event(HOST_ENTRY *h, int index, int64_t ev_time)
         event->host->host, index, (ev_time - current_time_ns) / 1e6);
 }
 
+/*
+ * Schedule a timeout event for 0-based ping index on host h at ev_time
+ * (CLOCKID nanoseconds), expiring and recording any older ping evicted from
+ * the host's timeout ring buffer.
+ */
 void host_add_timeout_event(HOST_ENTRY *h, int index, int64_t ev_time)
 {
     struct event *event = &h->event_storage_timeout[index % event_storage_count];
@@ -3368,6 +3437,7 @@ void host_add_timeout_event(HOST_ENTRY *h, int index, int64_t ev_time)
         event->host->host, index, (ev_time - current_time_ns) / 1e6);
 }
 
+/* Return the active timeout event for host h and 0-based index, or NULL. */
 struct event *host_get_timeout_event(HOST_ENTRY *h, int index)
 {
     struct event *event = &h->event_storage_timeout[index % event_storage_count];
@@ -3378,6 +3448,7 @@ struct event *host_get_timeout_event(HOST_ENTRY *h, int index)
 }
 
 #ifdef IPV6
+/* Close unused *sock4 / *sock6 and set them to -1 (NULL or < 0 ignored). */
 void close_unused_sockets(HOST_ENTRY **hosts, int host_count, int *sock4, int *sock6)
 {
     int close_ipv4 = (sock4 && *sock4 >= 0);

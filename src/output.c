@@ -8,40 +8,16 @@
 #include <time.h>
 #include <inttypes.h>
 
-/************************************************************
-
-  Function: ms_since_midnight_utc
-
-*************************************************************
-
-  Input: int64_t: timestamp in CLOCKID ns
-
-  Output: uint32_t: wall-clock time in ms since midnight UTC
-
-  Description:
-
-  Return ICMP Timestamp value corresponding to the given timestamp,
-  converted to UTC wall-clock time.
-
-*************************************************************/
+/* Convert a CLOCKID timestamp (ns) to wall-clock ms since midnight UTC. */
 static uint32_t ms_since_midnight_utc(int64_t time_val)
 {
     return (uint32_t)((get_wallclock_ns(time_val) / 1000000) % (24 * 60 * 60 * 1000));
 }
 
-/************************************************************
-
-  Function: sprint_tm
-
-*************************************************************
-
-  render nanosecond int64_t value into milliseconds string:
-  - < 1 ms: 3 decimal places (1 us resolution)
-  - 1 ms .. < 1'000'000 ms: 2 decimal places (10 us resolution)
-  - >= 1'000'000 ms: scientific notation (%.3e)
-
-************************************************************/
-
+/*
+ * Format a nanosecond duration as a millisecond string without unit suffix.
+ * Returns a pointer to a static buffer overwritten on each call.
+ */
 const char *sprint_tm(int64_t ns)
 {
     static char buf[16];
@@ -66,6 +42,10 @@ const char *sprint_tm(int64_t ns)
     return (buf);
 }
 
+/*
+ * Write a double-quoted, JSON-escaped string to out (treating NULL s as "").
+ * Escapes control bytes < 0x20, '"', and '\\'; passes other bytes unchanged.
+ */
 void print_json_string(FILE *out, const char *s)
 {
     const unsigned char *p = (const unsigned char *)(s ? s : "");
@@ -107,11 +87,10 @@ void print_json_string(FILE *out, const char *s)
     fputc('"', out);
 }
 
-/************************************************************
-
-  Function: print_human_readable_time from timestamp_ns
-
-*************************************************************/
+/*
+ * Write a formatted wall-clock timestamp prefix (plain text or JSON field)
+ * to stdout for a CLOCKID nanosecond timestamp.
+ */
 void print_timestamp_format(int64_t timestamp_ns, int timestamp_format)
 {
     char time_buffer[100];
@@ -158,19 +137,18 @@ void print_timestamp_format(int64_t timestamp_ns, int timestamp_format)
         printf("[%s] ", time_buffer);
 }
 
-/************************************************************
-
-  Function: print_recv
-
-*************************************************************
-
-  Inputs: HOST_ENTRY *h, int64_t recv_time, int result,
-          int this_count, int64_t this_reply, int64_t avg
-
-  Description:
-
-************************************************************/
-
+/*
+ * Write the per-reply prefix (plain text or open "resp" JSON object) to
+ * stdout, leaving extended fields and line termination to print_recv_ext().
+ *
+ * Inputs:
+ *   h: target host entry.
+ *   recv_time: receive timestamp in CLOCKID nanoseconds.
+ *   result: received ICMP packet size in bytes (excluding IPv4 header).
+ *   this_count: per-host 0-based ping index.
+ *   this_reply: round-trip time in nanoseconds.
+ *   avg: per-host average round-trip time in nanoseconds (plain text only).
+ */
 void print_recv(HOST_ENTRY *h, int64_t recv_time, int result, int this_count, int64_t this_reply, int64_t avg) {
     if (opt.print_json_on) {
         printf("{\"resp\": {");
@@ -199,18 +177,11 @@ void print_recv(HOST_ENTRY *h, int64_t recv_time, int result, int this_count, in
         calc_loss_pct(h->num_sent, h->num_recv));
 }
 
-/************************************************************
-
-  Function: print_timeout
-
-*************************************************************
-
-  Inputs: HOST_ENTRY *h, int ping_index
-
-  Description:
-
-************************************************************/
-
+/*
+ * Write a newline-terminated per-ping timeout record (plain text or
+ * "timeout" JSON object) to stdout, timestamped with current_time_ns when
+ * opt.timestamp_on is set.
+ */
 void print_timeout(HOST_ENTRY *h, int ping_index) {
     if (opt.print_json_on) {
         printf("{\"timeout\": {");
@@ -245,19 +216,17 @@ void print_timeout(HOST_ENTRY *h, int ping_index) {
 
 static void print_recv_ext_json(IP_HEADER_RESULT *ip_header_res, int64_t recv_time);
 
-/************************************************************
-
-  Function: print_recv_ext
-
-*************************************************************
-
-  Inputs:  IP_HEADER_RESULT *ip_header_res,
-           int64_t recv_time, int64_t this_reply
-
-  Description:
-
-************************************************************/
-
+/*
+ * Write optional extended reply fields and terminate the receive output
+ * line (or close the "resp" JSON object) on stdout.
+ *
+ * Inputs:
+ *   ip_header_res: decoded reply metadata (ICMP timestamps, reply_dst_addr,
+ *       tos, and ttl; -1 marks unknown tos/ttl).
+ *   recv_time: receive timestamp in CLOCKID nanoseconds.
+ *   this_reply: round-trip time in nanoseconds (printed in plain-text mode
+ *       when opt.elapsed_on && !opt.per_recv_on).
+ */
 void print_recv_ext(IP_HEADER_RESULT *ip_header_res, int64_t recv_time, int64_t this_reply) { 
     if (opt.print_json_on) {
         print_recv_ext_json(ip_header_res, recv_time);
@@ -298,19 +267,10 @@ void print_recv_ext(IP_HEADER_RESULT *ip_header_res, int64_t recv_time, int64_t 
     printf("\n");
 }
 
-/************************************************************
-
-  Function: print_recv_ext_json
-
-*************************************************************
-
-  Inputs:  IP_HEADER_RESULT *ip_header_res,
-           int64_t recv_time
-
-  Description:
-
-************************************************************/
-
+/*
+ * Write enabled extended reply fields in JSON format and close the "resp"
+ * JSON object line on stdout.
+ */
 static void print_recv_ext_json(IP_HEADER_RESULT *ip_header_res, int64_t recv_time) {
     if (opt.icmp_request_typ == 13) {
         printf(", \"timestamps\": {");
@@ -346,19 +306,10 @@ static void print_recv_ext_json(IP_HEADER_RESULT *ip_header_res, int64_t recv_ti
     printf("\n");
 }
 
-/************************************************************
-
-  Function: print_netdata
-
-*************************************************************
-
-  Inputs:  void (none)
-
-  Description:
-
-
-************************************************************/
-
+/*
+ * Write per-host interval statistics in Netdata plugin format to stdout and
+ * reset per-host interval counters.
+ */
 void print_netdata(void)
 {
     static int sent_charts = 0;
@@ -412,19 +363,13 @@ void print_netdata(void)
     sent_charts = 1;
 }
 
-/************************************************************
-
-  Function: print_per_system_splits
-
-*************************************************************
-
-  Inputs:  int reset_interval (non-zero to reset interval stats)
-
-  Description:
-
-
-************************************************************/
-
+/*
+ * Write a timestamped plain-text summary of per-host interval statistics to
+ * stderr.
+ *
+ * Updates current_time_ns. Resets per-host interval counters if
+ * reset_interval is non-zero and !opt.cumulative_stats_on.
+ */
 void print_per_system_splits(int reset_interval)
 {
     int i;
@@ -471,19 +416,12 @@ void print_per_system_splits(int reset_interval)
     }
 }
 
-/************************************************************
-
-  Function: print_per_system_splits_json
-
-*************************************************************
-
-  Inputs:  int reset_interval (non-zero to reset interval stats)
-
-  Description:
-
-
-************************************************************/
-
+/*
+ * Write per-host interval statistics as "intSum" JSON lines to stdout.
+ *
+ * Updates current_time_ns. Resets per-host interval counters if
+ * reset_interval is non-zero and !opt.cumulative_stats_on.
+ */
 void print_per_system_splits_json(int reset_interval)
 {
     int i;

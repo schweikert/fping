@@ -7,7 +7,10 @@
 #include <stdio.h>
 #include <inttypes.h>
 
-/* Return (part * 100) / total in [0, 100], truncated toward zero (0 if total <= 0). */
+/*
+ * Return (part * 100) / total clamped to [0, 100], truncated toward zero
+ * (0 if total <= 0).
+ */
 int calc_pct(int64_t part, int64_t total)
 {
     if (total <= 0 || part <= 0)
@@ -27,8 +30,11 @@ int calc_loss_pct(int64_t sent, int64_t recv)
     return calc_pct(sent - recv, sent);
 }
 
-/* Return estimated outage duration in ms for (sent - recv) lost packets,
- * truncated toward zero. */
+/*
+ * Return estimated outage duration in ms for (sent - recv) lost packets at
+ * perhost_interval_ns, truncated toward zero (0 if sent <= recv, recv < 0,
+ * or perhost_interval_ns <= 0).
+ */
 int64_t calc_outage_ms(int64_t sent, int64_t recv, int64_t perhost_interval_ns)
 {
     if (sent <= recv || recv < 0 || perhost_interval_ns <= 0)
@@ -38,19 +44,10 @@ int64_t calc_outage_ms(int64_t sent, int64_t recv, int64_t perhost_interval_ns)
         + (lost * (perhost_interval_ns % 1000000)) / 1000000;
 }
 
-/************************************************************
-
-  Function: print_per_system_stats
-
-*************************************************************
-
-  Inputs:  void (none)
-
-  Description:
-
-
-************************************************************/
-
+/*
+ * Write final plain-text per-host statistics (or all individual RTTs when
+ * opt.report_all_rtts_on is set) to stderr.
+ */
 void print_per_system_stats(void)
 {
     int i, j;
@@ -97,19 +94,10 @@ void print_per_system_stats(void)
     }
 }
 
-/************************************************************
-
-  Function: print_per_system_stats_json
-
-*************************************************************
-
-  Inputs:  void (none)
-
-  Description:
-
-
-************************************************************/
-
+/*
+ * Write final per-host statistics as "summary" (or "vSum" when
+ * opt.report_all_rtts_on is set) JSON lines to stdout.
+ */
 void print_per_system_stats_json(void)
 {
     int i, j;
@@ -167,19 +155,12 @@ void print_per_system_stats_json(void)
     }
 }
 
-/************************************************************
-
-  Function: print_global_stats
-
-*************************************************************
-
-  Inputs:  void (none)
-
-  Description:
-
-
-************************************************************/
-
+/*
+ * Write a plain-text summary of global run statistics to stderr.
+ *
+ * Sets min_reply, max_reply, and sum_replies to 0 and total_replies to 1
+ * when total_replies == 0.
+ */
 void print_global_stats(void)
 {
     fprintf(stderr, "\n");
@@ -210,19 +191,12 @@ void print_global_stats(void)
     fprintf(stderr, "\n");
 }
 
-/************************************************************
-
-  Function: print_global_stats_json
-
-*************************************************************
-
-  Inputs:  void (none)
-
-  Description:
-
-
-************************************************************/
-
+/*
+ * Write a JSON summary ("stats") of global run statistics to stdout.
+ *
+ * Sets min_reply, max_reply, and sum_replies to 0 and total_replies to 1
+ * when total_replies == 0.
+ */
 void print_global_stats_json(void)
 {
     fprintf(stdout, "{\"stats\": {");

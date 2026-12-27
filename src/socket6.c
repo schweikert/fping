@@ -154,7 +154,9 @@ void socket_set_src_addr_ipv6(int s, struct in6_addr* src_addr, int *ident)
 int socket_sendto_ping_ipv6(int s, struct sockaddr* saddr, socklen_t saddr_len, uint16_t icmp_seq_nr, uint16_t icmp_id_nr)
 {
     struct icmp6_hdr* icp;
+#ifndef HAVE_ARC4RANDOM_BUF
     int n;
+#endif
 
     icp = (struct icmp6_hdr*)ping_buffer_ipv6;
     icp->icmp6_type = ICMP6_ECHO_REQUEST;
@@ -163,9 +165,13 @@ int socket_sendto_ping_ipv6(int s, struct sockaddr* saddr, socklen_t saddr_len, 
     icp->icmp6_id = icmp_id_nr;
 
     if (opt.random_data_on) {
+#ifdef HAVE_ARC4RANDOM_BUF
+        arc4random_buf(ping_buffer_ipv6 + sizeof(struct icmp6_hdr), ping_pkt_size_ipv6 - sizeof(struct icmp6_hdr));
+#else
         for (n = sizeof(struct icmp6_hdr); n < ping_pkt_size_ipv6; ++n) {
             ping_buffer_ipv6[n] = random() & 0xFF;
         }
+#endif
     }
 
     icp->icmp6_cksum = 0; /* The IPv6 stack calculates the checksum for us... */

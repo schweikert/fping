@@ -4,6 +4,7 @@ Next
 ## Bugfixes and other changes
 
 - Format RTTs >= 1 ms with two decimal places (0.01 ms resolution)
+- Change random() to arc4random_buf() for -R packet data where available, fall back to random()
 
 fping 5.6 (2026-12-08)
 ======================

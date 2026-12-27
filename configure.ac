@@ -141,6 +141,9 @@ fi
 AC_CHECK_FUNCS([strftime], [],
   [AC_MSG_ERROR([strftime function is required but not found])])
 
+dnl OpenBSD, FreeBSD, NetBSD, macOS, glibc >= 2.36, ...; random() is the fallback
+AC_CHECK_FUNCS([arc4random_buf])
+
 AH_TOP([
 #ifndef CONFIG_H
 #define CONFIG_H

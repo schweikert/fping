@@ -165,7 +165,9 @@ int socket_sendto_ping_ipv4(int s, struct sockaddr* saddr, socklen_t saddr_len, 
     struct icmp* icp;
     struct timespec tsorig;
     long tsorig_ms;
+#ifndef HAVE_ARC4RANDOM_BUF
     int n;
+#endif
     int hdr_len = (icmp_proto == ICMP_TSTAMP ? ICMP_MINLEN + ICMP_TIMESTAMP_DATA_SIZE : ICMP_MINLEN);
 
     icp = (struct icmp*)ping_buffer_ipv4;
@@ -183,10 +185,14 @@ int socket_sendto_ping_ipv4(int s, struct sockaddr* saddr, socklen_t saddr_len, 
     icp->icmp_seq = htons(icmp_seq_nr);
     icp->icmp_id = icmp_id_nr;
 
-    if (opt.random_data_on) {
+    if (opt.random_data_on && ping_pkt_size_ipv4 > (size_t)hdr_len) {
+#ifdef HAVE_ARC4RANDOM_BUF
+        arc4random_buf(ping_buffer_ipv4 + hdr_len, ping_pkt_size_ipv4 - hdr_len);
+#else
         for (n = hdr_len; n < ping_pkt_size_ipv4; ++n) {
             ping_buffer_ipv4[n] = random() & 0xFF;
         }
+#endif
     }
 
     icp->icmp_cksum = calcsum((unsigned short*)icp, opt.random_data_on ? ping_pkt_size_ipv4 : hdr_len);

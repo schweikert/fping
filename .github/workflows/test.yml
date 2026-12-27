@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq 
-          sudo apt-get install -y libcap2-bin libtest-command-perl lcov iproute2 tcpdump
+          sudo apt-get install -y libcap2-bin lcov iproute2 tcpdump
           sudo sysctl net.ipv4.ping_group_range='0 2147483647'
 
       - name: Build
@@ -40,8 +40,8 @@ jobs:
           make check VERBOSE=1
           # avoid pinging internet hosts because it doesn't
           # work with GitHub Actions being hosted in Azure.
-          prove $(ls ci/test-*.pl|grep -v internet-hosts)
-          sudo env FPING_RUN_UNSAFE_TESTS=1 PATH="$(pwd)/src:$PATH" prove ci/unsafe-test-*.pl
+          prove -Ici/lib $(ls ci/test-*.pl|grep -v internet-hosts)
+          sudo env FPING_RUN_UNSAFE_TESTS=1 PATH="$(pwd)/src:$PATH" prove -Ici/lib ci/unsafe-test-*.pl
           sudo env FPING_RUN_UNSAFE_TESTS=1 bash ci/unsafe-test-oiface.sh
           sudo env FPING_RUN_UNSAFE_TESTS=1 bash ci/unsafe-test-oiface-ipv6.sh
           ci/run-lcov.sh
@@ -66,7 +66,7 @@ jobs:
       - name: Build and test in Alpine container
         run: |
           docker run --rm --network host -v "$PWD:/work" -w /work alpine:latest sh -euxc '
-            apk add --no-cache build-base autoconf automake libcap perl perl-utils perl-test-command
+            apk add --no-cache build-base autoconf automake libcap perl perl-utils
             autoreconf -i
             ./configure --enable-ipv4 --enable-ipv6 --enable-safe-limits --prefix=/opt/fping
             make
@@ -75,7 +75,7 @@ jobs:
             su testuser -c "make check VERBOSE=1"
             chown root:root src/fping
             chmod u+s src/fping
-            su testuser -c "PATH=/work/src:\$PATH prove \$(ls ci/test-*.pl | grep -v internet-hosts)"
+            su testuser -c "PATH=/work/src:\$PATH prove -Ici/lib \$(ls ci/test-*.pl | grep -v internet-hosts)"
           '
 
   Test-Mac:
@@ -87,7 +87,6 @@ jobs:
       - name: Install dependencies
         run: |
           brew install automake lcov
-          ci/build-2-test-command.sh
           ci/build-3-prepare-macos.sh
 
       - name: Build
@@ -101,7 +100,7 @@ jobs:
           make check VERBOSE=1
           # Skip unscoped ff02::1 multicast tests; unicast IPv6 (::1) tests run
           export SKIP_IPV6_MULTICAST=1
-          prove $(ls ci/test-*.pl|grep -v internet-hosts)
+          prove -Ici/lib $(ls ci/test-*.pl|grep -v internet-hosts)
           ci/run-lcov.sh
 
       - name: Upload coverage report
@@ -192,7 +191,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq 
-          sudo apt-get install libcap2-bin libtest-command-perl
+          sudo apt-get install -y libcap2-bin
 
       - name: Build
         run: |

@@ -111,7 +111,6 @@ RUN apt-get update -qq && \
         ca-certificates \
         iproute2 \
         libcap2-bin \
-        libtest-command-perl \
         net-tools \
         netbase \
         perl \
@@ -255,7 +254,7 @@ if [ "${#PL_TESTS[@]}" -gt 0 ]; then
     sudo -u runner -- bash -euo pipefail -c '
         cd /tmp/fping
         export PATH="/tmp/fping/src:$PATH"
-        exec prove "$@"
+        exec prove -Ici/lib "$@"
     ' _ "${PL_TESTS[@]}"
 fi
 
@@ -263,7 +262,7 @@ if [ "${#UNSAFE_PL_TESTS[@]}" -gt 0 ]; then
     echo "==> Running unsafe prove (${#UNSAFE_PL_TESTS[@]} test file(s))..."
     sudo -u runner -- bash -euo pipefail -c '
         cd /tmp/fping
-        exec sudo env "PATH=/tmp/fping/src:$PATH" FPING_RUN_UNSAFE_TESTS=1 prove "$@"
+        exec sudo env "PATH=/tmp/fping/src:$PATH" FPING_RUN_UNSAFE_TESTS=1 prove -Ici/lib "$@"
     ' _ "${UNSAFE_PL_TESTS[@]}"
 fi
 

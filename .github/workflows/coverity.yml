@@ -20,7 +20,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential autotools-dev automake curl git libcap2-bin libtest-command-perl
+          sudo apt-get install -y build-essential autotools-dev automake curl git libcap2-bin
 
       - name: Run Coverity Scan
         if: ${{ env.COVERITY_SCAN_TOKEN != '' }}

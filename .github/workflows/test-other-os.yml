@@ -25,7 +25,7 @@ jobs:
           usesh: true
           run: |
             set -ex
-            pkg install -y autoconf automake gmake perl5 p5-Test-Command
+            pkg install -y autoconf automake gmake perl5
             # BSD lo0 only binds 127.0.0.1 by default; tests also ping .2-.5
             for i in 2 3 4 5; do
               ifconfig lo0 127.0.0.$i/32 alias
@@ -44,7 +44,7 @@ jobs:
             chown root:wheel src/fping
             chmod 4755 src/fping
             # Skip unscoped ff02::1 multicast tests; unicast IPv6 (::1) tests run
-            su testuser -c "PATH=$(pwd)/src:/usr/local/bin:\$PATH SKIP_IPV6_MULTICAST=1 prove \$(ls ci/test-*.pl | grep -v internet-hosts)"
+            su testuser -c "PATH=$(pwd)/src:/usr/local/bin:\$PATH SKIP_IPV6_MULTICAST=1 prove -Ici/lib \$(ls ci/test-*.pl | grep -v internet-hosts)"
 
   Test-OpenBSD:
     runs-on: ubuntu-latest
@@ -64,7 +64,7 @@ jobs:
             # OpenBSD requires selecting explicit autoconf/automake versions
             AUTOCONF_PKG=$(pkg_info -Q autoconf | grep '^autoconf-2\.' | sed 's/ .*//' | sort -t. -k2,2n | tail -n 1)
             AUTOMAKE_PKG=$(pkg_info -Q automake | grep '^automake-1\.' | sed 's/ .*//' | sort -t. -k2,2n | tail -n 1)
-            pkg_add "$AUTOCONF_PKG" "$AUTOMAKE_PKG" gmake p5-Test-Command
+            pkg_add "$AUTOCONF_PKG" "$AUTOMAKE_PKG" gmake
             export AUTOCONF_VERSION=$(echo "$AUTOCONF_PKG" | sed -E 's/^autoconf-([0-9]+\.[0-9]+).*/\1/')
             export AUTOMAKE_VERSION=$(echo "$AUTOMAKE_PKG" | sed -E 's/^automake-([0-9]+\.[0-9]+).*/\1/')
             # BSD lo0 only binds 127.0.0.1 by default; tests also ping .2-.5
@@ -84,7 +84,7 @@ jobs:
             chown root:wheel src/fping
             chmod 4755 src/fping
             # Skip unscoped ff02::1 multicast tests; unicast IPv6 (::1) tests run
-            su testuser -c "PATH=$(pwd)/src:/usr/local/bin:\$PATH SKIP_IPV6_MULTICAST=1 prove \$(ls ci/test-*.pl | grep -v internet-hosts)"
+            su testuser -c "PATH=$(pwd)/src:/usr/local/bin:\$PATH SKIP_IPV6_MULTICAST=1 prove -Ici/lib \$(ls ci/test-*.pl | grep -v internet-hosts)"
 
   Test-NetBSD:
     runs-on: ubuntu-latest
@@ -100,8 +100,7 @@ jobs:
         with:
           run: |
             set -ex
-            pkg_add autoconf automake gmake perl p5-App-cpanminus
-            cpanm --notest Test::Command
+            pkg_add autoconf automake gmake perl
             # BSD lo0 only binds 127.0.0.1 by default; tests also ping .2-.5
             for i in 2 3 4 5; do
               ifconfig lo0 alias 127.0.0.$i/32
@@ -115,7 +114,7 @@ jobs:
             chown root:wheel src/fping
             chmod 4755 src/fping
             # Skip unscoped ff02::1 multicast tests; unicast IPv6 (::1) tests run
-            su testuser -c "PATH=$(pwd)/src:/usr/pkg/bin:/usr/bin:/bin SKIP_IPV6_MULTICAST=1 prove \$(ls ci/test-*.pl | grep -v internet-hosts)"
+            su testuser -c "PATH=$(pwd)/src:/usr/pkg/bin:/usr/bin:/bin SKIP_IPV6_MULTICAST=1 prove -Ici/lib \$(ls ci/test-*.pl | grep -v internet-hosts)"
 
   Test-OmniOS:
     runs-on: ubuntu-latest
@@ -132,12 +131,9 @@ jobs:
           usesh: true
           run: |
             set -ex
-            pkg install developer/build/autoconf developer/build/automake developer/build/gnu-make developer/gcc14 system/header web/curl
+            pkg install developer/build/autoconf developer/build/automake developer/build/gnu-make developer/gcc14 system/header
             PERL_BIN=$(dirname $(perl -e 'use Cwd "abs_path"; print abs_path($^X)'))
             export PATH=/opt/gcc-14/bin:/usr/gnu/bin:/usr/perl5/bin:$PERL_BIN:$PATH
-            curl -fsSL https://cpanmin.us -o /tmp/cpanm
-            perl /tmp/cpanm --notest Test::Command
-            rm -f /tmp/cpanm
             # OmniOS lo0 only binds 127.0.0.1 by default; tests also ping .2-.5
             for i in 2 3 4 5; do
               ifconfig lo0 addif 127.0.0.$i/32 up
@@ -154,4 +150,4 @@ jobs:
             chown root:root src/fping
             chmod 4755 src/fping
             # Skip unscoped ff02::1 multicast tests; unicast IPv6 (::1) tests run
-            su testuser -c "PATH=$(pwd)/src:$PATH SKIP_IPV6_MULTICAST=1 prove \$(ls ci/test-*.pl | grep -v internet-hosts)"
+            su testuser -c "PATH=$(pwd)/src:$PATH SKIP_IPV6_MULTICAST=1 prove -Ici/lib \$(ls ci/test-*.pl | grep -v internet-hosts)"

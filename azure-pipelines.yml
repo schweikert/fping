@@ -13,7 +13,7 @@ jobs:
   steps:
   - script: |
      sudo apt-get update -qq
-     sudo apt-get install libcap2-bin libtest-command-perl
+     sudo apt-get install -y libcap2-bin
     displayName: 'before_install'
 
   - script: |
@@ -24,7 +24,7 @@ jobs:
      set -ex
      PATH=`pwd`/src:$PATH
      make check VERBOSE=1
-     prove $(ls ci/test-*.pl|grep -v internet-hosts|grep -v -E "test-13-unknown-host.pl|test-14-ping-internet-hosts.pl")
+     prove -Ici/lib $(ls ci/test-*.pl|grep -v internet-hosts|grep -v -E "test-13-unknown-host.pl|test-14-ping-internet-hosts.pl")
      ci/test-tarball.sh
     displayName: 'build_test'
 
@@ -39,7 +39,6 @@ jobs:
   steps:
     - script: |
        brew install autoconf automake lcov
-       ci/build-2-test-command.sh
        ci/build-3-prepare-macos.sh
       displayName: 'before_install'
 
@@ -52,7 +51,7 @@ jobs:
        PATH=`pwd`/src:$PATH
        make check VERBOSE=1
        export SKIP_IPV6=1
-       prove $(ls ci/test-*.pl|grep -v internet-hosts|grep -v test-10-option-u-x.pl)
+       prove -Ici/lib $(ls ci/test-*.pl|grep -v internet-hosts|grep -v test-10-option-u-x.pl)
        ci/run-lcov.sh
       displayName: 'build_test'
 
